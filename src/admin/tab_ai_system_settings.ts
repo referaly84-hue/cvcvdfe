@@ -643,6 +643,38 @@ export async function renderAdminAiSystemSettingsTab(rt: AdminTabRuntime): Promi
         <div id="pg_cleanup_result_box" hidden style="margin-top:10px"></div>
         <div id="pg_cleanup_browser_box" hidden style="margin-top:10px"></div>
       </div>
+      <div style="margin-top:12px;padding-top:12px;border-top:1px solid #e5e7eb">
+        <div class="row sp" style="flex-wrap:wrap;gap:8px;align-items:center">
+          <div>
+            <b style="font-size:13px">🧑‍💼 Нормализация тренеров (<code>staff</code>) и судей (<code>referees</code>, <code>assistants</code>)</b>
+            <div class="small muted">Приводит строковую/пустую репутацию главных тренеров к числу, заполняет пустой <code>style</code>, добавляет недостающих гл. тренеров, убирает заглушку ИИ и подрезает длинные биографии судей. Таблица <code>coaches</code> — устаревшая (главные тренеры хранятся в <code>staff</code> с ролью <code>head</code>).</div>
+          </div>
+        </div>
+        <div style="margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px">
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-staff-reason" value="staff:reputation" checked style="width:auto"> Репутация гл. тренера → число</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-staff-reason" value="staff:style" checked style="width:auto"> Стиль гл. тренера (<code>style</code>)</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-staff-reason" value="staff:missing_head" checked style="width:auto"> Команды без гл. тренера</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-staff-reason" value="referees:bio_trim" checked style="width:auto"> Длинные досье судей (&gt;700)</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-staff-reason" value="referees:bio_placeholder" checked style="width:auto"> Заглушка ИИ у судей</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-staff-reason" value="assistants:bio_placeholder" checked style="width:auto"> Заглушка ИИ у ассистентов</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-staff-reason" value="assistants:bio_trim" checked style="width:auto"> Длинные досье ассистентов (&gt;450)</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-staff-reason" value="assistants:city_missing" style="width:auto"> Пустой город ассистента → «Не указан»</label>
+        </div>
+        <div class="small muted" style="margin-top:4px">Вымышленные города для реальных ассистентов не подставляются — при желании можно явно отметить пустой город как «Не указан».</div>
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn alt sm" id="pg_staff_dry_btn">🔍 Предпросмотр штаба и судей</button>
+          <button type="button" class="btn sm" id="pg_staff_apply_btn" disabled>🛠 Применить к выбранным (0)</button>
+        </div>
+        <div id="pg_staff_confirm_box" hidden style="margin-top:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;padding:10px 12px;border-radius:8px;font-size:12px">
+          <b id="pg_staff_confirm_title">Подтвердите правки штаба и судей:</b> перед обновлением в PostgreSQL будут созданы отдельные резервные таблицы для изменяемых строк, вся операция пройдёт в одной транзакции.
+          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn sm" id="pg_staff_confirm_yes">✅ Подтвердить и применить</button>
+            <button type="button" class="btn alt sm" id="pg_staff_confirm_no">Отмена</button>
+          </div>
+        </div>
+        <div id="pg_staff_result_box" hidden style="margin-top:10px"></div>
+        <div id="pg_staff_browser_box" hidden style="margin-top:10px"></div>
+      </div>
     </div>
     <div class="panel"><h3>Нейросеть и Cloudflare Worker</h3><p class="muted small">Цепочка резерва: Gemini (<code>${__cliCtx.e(mo.gemini || 'gemini-4-hydrogen')}</code>, после 3 ошибок всех ключей) → Mistral AI (<code>${__cliCtx.e(mo.mistral || 'ministral-14b-latest')}</code>, после 3 ошибок → <code>${__cliCtx.e(mo.mistralFallback || 'ministral-8b-latest')}</code>) → OpenRouter (<code>${__cliCtx.e(mo.openrouter || 'openrouter/free')}</code>). Подробнее во вкладке «🧠 ИИ».</p>
     ${[['gemini', 'Google Gemini (AI Studio)', 'gemini-4-hydrogen'], ['mistral', 'Mistral AI', 'ministral-14b-latest'], ['openrouter', 'OpenRouter', 'openrouter/free']].map(([n, t, d]: any) => `<div class="row" style="margin-top:8px;align-items:flex-start"><div style="flex:1;min-width:230px">${n === 'gemini' ? `<label>${t} ${k.geminiCount ? '<span class="tag">активных ключей: ' + k.geminiCount + (k.geminiFileCount || k.geminiEnvCount ? ` (secrets.json: ${k.geminiFileCount || 0}, env: ${k.geminiEnvCount || 0})` : '') + (k.geminiCooling ? ' (на паузе: ' + k.geminiCooling + ')' : '') + '</span>' : '<span class="tag" style="background:#fef2f2;color:#991b1b;border-color:#fca5a5">ключей нет</span>'}</label><textarea id="k_gemini" rows="5" style="font:13px/1.4 ui-monospace,Consolas,monospace" autocomplete="off" placeholder="${k.geminiCount ? 'Сейчас: ' + (k.geminiTails || []).join(', ') + '. Вставьте любые ключи (по одному в строке, без ограничений — хоть 50 штук). Пусто — не менять.' : 'Вставьте ключи Gemini, по одному в строке (неограниченно: 10, 20, 50+ штук). Будет работать балансировка Round-Robin.'}"></textarea><div class="muted small" style="margin-top:3px">✨ Поддерживается любое количество ключей Gemini (до 50+). Все ключи используют одну выбранную модель по кругу (Round-Robin).</div>` : `<label>${t} ${k[n + 'Count'] ? '<span class="tag">активных ключей: ' + k[n + 'Count'] + '</span>' : (k[n] ? '<span class="tag">ключ есть</span>' : '')}</label><textarea id="k_${n}" rows="3" style="font:13px/1.4 ui-monospace,Consolas,monospace" autocomplete="off" placeholder="${k[n + 'Count'] ? 'Сейчас: ' + (k[n + 'Tails'] || []).join(', ') + '. Вставьте ключи по одному в строке (пусто — не менять).' : 'Вставьте один или несколько ключей, по одному в строке'}"></textarea><div class="muted small" style="margin-top:3px">Можно добавить несколько ключей (по одному в строке или через запятую).</div>`}</div><div style="flex:1;min-width:200px"><label>${n === 'mistral' ? 'Основная модель Mistral' : 'Модель'}</label><input id="m_${n}" value="${__cliCtx.e(mo[n] || '')}" placeholder="${d}">${n === 'mistral' ? `<label style="margin-top:8px">Запасная модель (после 3 ошибок)</label><input id="m_mistralFallback" value="${__cliCtx.e(mo.mistralFallback || 'ministral-8b-latest')}" placeholder="ministral-8b-latest">` : ''}</div></div>`).join('')}
@@ -1159,6 +1191,251 @@ export async function renderAdminAiSystemSettingsTab(rt: AdminTabRuntime): Promi
       if (pgCleanupConfirmBox) pgCleanupConfirmBox.hidden = true;
     };
     if (pgCleanupConfirmYes) pgCleanupConfirmYes.onclick = () => runCleanupRequest(true);
+
+    const pgStaffDryBtn = __cliCtx.$('#pg_staff_dry_btn');
+    const pgStaffApplyBtn = __cliCtx.$('#pg_staff_apply_btn');
+    const pgStaffConfirmBox = __cliCtx.$('#pg_staff_confirm_box');
+    const pgStaffConfirmTitle = __cliCtx.$('#pg_staff_confirm_title');
+    const pgStaffConfirmYes = __cliCtx.$('#pg_staff_confirm_yes');
+    const pgStaffConfirmNo = __cliCtx.$('#pg_staff_confirm_no');
+    const pgStaffResBox = __cliCtx.$('#pg_staff_result_box');
+    const pgStaffBrowserBox = __cliCtx.$('#pg_staff_browser_box');
+
+    const STAFF_REASON_LABELS: Record<string, string> = {
+      'staff:reputation': 'Репутация → число',
+      'staff:style': 'Стиль (style)',
+      'staff:missing_head': 'Новый гл. тренер',
+      'referees:bio_trim': 'Обрезка bio судьи',
+      'referees:bio_placeholder': 'Заглушка судьи',
+      'assistants:bio_placeholder': 'Заглушка ассистента',
+      'assistants:bio_trim': 'Обрезка bio ассистента',
+      'assistants:city_missing': 'Город → «Не указан»'
+    };
+
+    let staffItems: any[] = [];
+    const staffSelectedKeys = new Set<string>();
+    let staffSearch = '';
+    let staffTableFilter = 'all';
+    let staffReasonFilter = 'all';
+    let staffPageLimit = 50;
+
+    const getSelectedStaffReasons = (): string[] => {
+      const reasons: string[] = [];
+      ab.querySelectorAll('.pg-staff-reason').forEach((el: any) => {
+        if (el?.checked && el.value) reasons.push(String(el.value));
+      });
+      return reasons;
+    };
+
+    const getFilteredStaffItems = () => {
+      const q = staffSearch.trim().toLowerCase();
+      return staffItems.filter((it) => {
+        if (staffTableFilter !== 'all' && it.table !== staffTableFilter) return false;
+        if (staffReasonFilter !== 'all' && !(it.changes || []).includes(staffReasonFilter)) return false;
+        if (q) {
+          const hay = `${it.name || ''} ${it.subtitle || ''} ${it.table || ''} ${it.id || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    };
+
+    const syncStaffApplyLabel = () => {
+      const count = staffSelectedKeys.size;
+      if (pgStaffApplyBtn) {
+        pgStaffApplyBtn.textContent = `🛠 Применить к выбранным (${count})`;
+        pgStaffApplyBtn.disabled = count === 0;
+      }
+      if (pgStaffConfirmTitle) {
+        pgStaffConfirmTitle.textContent = `Подтвердите выборочные правки для ${count} записей (staff/судьи):`;
+      }
+      const selCountEl = pgStaffBrowserBox?.querySelector('#pg_stf_sel_count');
+      if (selCountEl) selCountEl.textContent = String(count);
+    };
+
+    const renderStaffResult = (r: any) => {
+      if (!pgStaffResBox) return;
+      const e = __cliCtx.e;
+      const reasonEntries = Object.entries(r.reasonCounts || {});
+      const tableEntries = Object.entries(r.countsByTable || {}).filter(([, n]) => Number(n) > 0);
+      const backupList = Object.entries(r.backupTables || {});
+      const bg = r.applied ? '#f0fdf4' : '#f8fafc';
+      const bd = r.applied ? '#86efac' : '#cbd5e1';
+      pgStaffResBox.hidden = false;
+      pgStaffResBox.innerHTML = `<div style="background:${bg};border:1px solid ${bd};border-radius:8px;padding:10px 12px;font-size:12px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between">
+          <b>${r.applied ? '✅ Изменения штаба и судей применены' : '🔎 Предпросмотр готов (база не изменена)'}</b>
+          <span class="tag">${e(r.storage === 'postgresql' ? 'PostgreSQL' : 'Локальный db.json')}</span>
+        </div>
+        <div style="margin-top:6px">Записей к изменению: <b>${Number(r.updateCount || 0)}</b> (проверено: ${Number(r.totalScanned || 0)})${tableEntries.length ? ' · ' + tableEntries.map(([t, n]) => `<code>${e(t)}</code>: ${Number(n)}`).join(', ') : ''}</div>
+        ${reasonEntries.length ? `<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${reasonEntries.map(([k, v]) => `<span class="tag">${e(STAFF_REASON_LABELS[k] || k)}: <b>${Number(v)}</b></span>`).join('')}</div>` : ''}
+        ${backupList.length ? `<div style="margin-top:6px"><b>Резервные таблицы:</b> ${backupList.map(([t, bn]) => `<code>${e(t)}</code> → <code>${e(String(bn))}</code>`).join(', ')}</div>` : ''}
+        ${r.rollbackSql ? `<div style="margin-top:6px"><div class="small muted">SQL для отката:</div><pre style="margin:4px 0 0;background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:6px 8px;overflow:auto;font-size:11px;white-space:pre-wrap">${e(r.rollbackSql)}</pre></div>` : ''}
+      </div>`;
+    };
+
+    const renderStaffBrowser = () => {
+      if (!pgStaffBrowserBox) return;
+      const e = __cliCtx.e;
+      if (!staffItems.length) {
+        pgStaffBrowserBox.hidden = true;
+        pgStaffBrowserBox.innerHTML = '';
+        syncStaffApplyLabel();
+        return;
+      }
+      const filtered = getFilteredStaffItems();
+      const visible = filtered.slice(0, staffPageLimit);
+      const reasonOptions = Array.from(new Set(staffItems.flatMap((it) => it.changes || []))).sort();
+      pgStaffBrowserBox.hidden = false;
+      pgStaffBrowserBox.innerHTML = `<div style="border:1px solid #e5e7eb;border-radius:8px;padding:10px;background:#fff">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+          <input id="pg_stf_search" value="${e(staffSearch)}" placeholder="Поиск по имени, клубу, городу…" style="flex:1;min-width:180px;margin:0">
+          <select id="pg_stf_table" style="width:auto;margin:0">
+            <option value="all"${staffTableFilter === 'all' ? ' selected' : ''}>Все таблицы (${staffItems.length})</option>
+            <option value="staff"${staffTableFilter === 'staff' ? ' selected' : ''}>staff (тренеры)</option>
+            <option value="referees"${staffTableFilter === 'referees' ? ' selected' : ''}>referees (судьи)</option>
+            <option value="assistants"${staffTableFilter === 'assistants' ? ' selected' : ''}>assistants (ассистенты)</option>
+          </select>
+          <select id="pg_stf_reason" style="width:auto;margin:0">
+            <option value="all"${staffReasonFilter === 'all' ? ' selected' : ''}>Все правки</option>
+            ${reasonOptions.map((rk) => `<option value="${e(rk)}"${staffReasonFilter === rk ? ' selected' : ''}>${e(STAFF_REASON_LABELS[rk] || rk)}</option>`).join('')}
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:12px">
+          <span>Показано: <b>${visible.length}</b> из <b>${filtered.length}</b> · Выбрано: <b id="pg_stf_sel_count">${staffSelectedKeys.size}</b></span>
+          <button type="button" class="btn alt sm" id="pg_stf_sel_filtered">Выбрать по фильтру</button>
+          <button type="button" class="btn alt sm" id="pg_stf_sel_none">Снять всё</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;max-height:380px;overflow:auto;padding-right:2px">
+          ${visible.length ? visible.map((it) => {
+            const checked = staffSelectedKeys.has(it.key);
+            return `<label style="display:block;border:1px solid ${checked ? '#93c5fd' : '#e5e7eb'};background:${checked ? '#eff6ff' : '#fafafa'};border-radius:7px;padding:8px 10px;cursor:pointer;margin:0">
+              <div style="display:flex;gap:8px;align-items:flex-start">
+                <input type="checkbox" class="pg-stf-item" data-key="${e(it.key)}"${checked ? ' checked' : ''} style="width:auto;margin-top:3px">
+                <div style="flex:1;min-width:0;font-size:12px">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                    <b>${e(it.name || it.id)}</b>
+                    <span class="tag">${e(it.table)}${it.action === 'insert' ? ' · NEW' : ''}</span>
+                    <span class="muted small">${e(it.subtitle || '')}</span>
+                    ${(it.changes || []).map((ch: string) => `<span class="tag" style="font-size:11px">${e(STAFF_REASON_LABELS[ch] || ch)}</span>`).join('')}
+                  </div>
+                  ${(it.diffs || []).map((d: any) => `<div style="margin-top:4px;font-size:11px;line-height:1.35">
+                    <code>${e(d.field)}</code>${d.beforeLen > 120 || d.afterLen > 120 ? ` <span class="muted">(${Number(d.beforeLen)} → ${Number(d.afterLen)} симв.)</span>` : ''}:
+                    <span style="color:#991b1b">${e(d.before)}</span> → <span style="color:#166534">${e(d.after)}</span>
+                  </div>`).join('')}
+                </div>
+              </div>
+            </label>`;
+          }).join('') : '<div class="muted small" style="padding:12px;text-align:center">По текущему фильтру ничего не найдено.</div>'}
+        </div>
+        ${filtered.length > visible.length ? `<div style="margin-top:8px;text-align:center"><button type="button" class="btn alt sm" id="pg_stf_more">Показать ещё (${Math.min(100, filtered.length - visible.length)} из ${filtered.length - visible.length})</button></div>` : ''}
+      </div>`;
+
+      const searchEl = pgStaffBrowserBox.querySelector('#pg_stf_search') as HTMLInputElement | null;
+      if (searchEl) {
+        searchEl.oninput = () => {
+          staffSearch = searchEl.value;
+          staffPageLimit = 50;
+          const caret = searchEl.selectionStart ?? staffSearch.length;
+          renderStaffBrowser();
+          const nextEl = pgStaffBrowserBox.querySelector('#pg_stf_search') as HTMLInputElement | null;
+          if (nextEl) {
+            nextEl.focus();
+            try { nextEl.setSelectionRange(caret, caret); } catch {}
+          }
+        };
+      }
+      const tblEl = pgStaffBrowserBox.querySelector('#pg_stf_table') as HTMLSelectElement | null;
+      if (tblEl) tblEl.onchange = () => { staffTableFilter = tblEl.value; staffPageLimit = 50; renderStaffBrowser(); };
+      const rsnEl = pgStaffBrowserBox.querySelector('#pg_stf_reason') as HTMLSelectElement | null;
+      if (rsnEl) rsnEl.onchange = () => { staffReasonFilter = rsnEl.value; staffPageLimit = 50; renderStaffBrowser(); };
+      const selFilteredBtn = pgStaffBrowserBox.querySelector('#pg_stf_sel_filtered') as HTMLButtonElement | null;
+      if (selFilteredBtn) selFilteredBtn.onclick = () => {
+        for (const it of getFilteredStaffItems()) staffSelectedKeys.add(it.key);
+        renderStaffBrowser();
+      };
+      const selNoneBtn = pgStaffBrowserBox.querySelector('#pg_stf_sel_none') as HTMLButtonElement | null;
+      if (selNoneBtn) selNoneBtn.onclick = () => {
+        staffSelectedKeys.clear();
+        renderStaffBrowser();
+      };
+      const moreBtn = pgStaffBrowserBox.querySelector('#pg_stf_more') as HTMLButtonElement | null;
+      if (moreBtn) moreBtn.onclick = () => { staffPageLimit += 100; renderStaffBrowser(); };
+      pgStaffBrowserBox.querySelectorAll('.pg-stf-item').forEach((chk: any) => {
+        chk.onchange = () => {
+          const key = String(chk.getAttribute('data-key') || '');
+          if (!key) return;
+          if (chk.checked) staffSelectedKeys.add(key);
+          else staffSelectedKeys.delete(key);
+          const lbl = chk.closest('label');
+          if (lbl) {
+            lbl.style.borderColor = chk.checked ? '#93c5fd' : '#e5e7eb';
+            lbl.style.background = chk.checked ? '#eff6ff' : '#fafafa';
+          }
+          syncStaffApplyLabel();
+        };
+      });
+      syncStaffApplyLabel();
+    };
+
+    const runStaffRequest = async (apply: boolean) => {
+      const reasons = getSelectedStaffReasons();
+      if (!reasons.length) {
+        __cliCtx.toast('Отметьте хотя бы один тип правок штаба/судей.', true);
+        return;
+      }
+      if (apply && staffSelectedKeys.size === 0) {
+        __cliCtx.toast('Выберите хотя бы одну запись в предпросмотре.', true);
+        return;
+      }
+      if (pgStaffDryBtn) pgStaffDryBtn.disabled = true;
+      if (pgStaffApplyBtn) pgStaffApplyBtn.disabled = true;
+      if (pgStaffConfirmYes) pgStaffConfirmYes.disabled = true;
+      if (pgStaffConfirmBox) pgStaffConfirmBox.hidden = true;
+      try {
+        const payload: any = { apply, reasons, includeItems: !apply };
+        if (apply) payload.selectedKeys = Array.from(staffSelectedKeys);
+        const r = await __cliCtx.act(() => __cliCtx.api('/admin/database/cleanup-staff-officials', payload));
+        if (r) {
+          renderStaffResult(r);
+          if (r.applied) {
+            const doneKeys = new Set<string>((r.appliedKeys || []).map((x: any) => String(x)));
+            staffItems = staffItems.filter((it) => !doneKeys.has(String(it.key)));
+            for (const k of doneKeys) staffSelectedKeys.delete(k);
+            renderStaffBrowser();
+            const bkCount = Object.keys(r.backupTables || {}).length;
+            __cliCtx.toast(`Обновлено записей: ${r.updateCount}` + (bkCount ? ` · бэкап-таблиц: ${bkCount}` : ''));
+          } else {
+            staffItems = Array.isArray(r.items) ? r.items : [];
+            staffSelectedKeys.clear();
+            for (const it of staffItems) staffSelectedKeys.add(it.key);
+            staffSearch = '';
+            staffTableFilter = 'all';
+            staffReasonFilter = 'all';
+            staffPageLimit = 50;
+            renderStaffBrowser();
+            __cliCtx.toast(`Предпросмотр штаба и судей: найдено ${r.updateCount} правок`);
+          }
+        }
+      } finally {
+        if (pgStaffDryBtn) pgStaffDryBtn.disabled = false;
+        if (pgStaffConfirmYes) pgStaffConfirmYes.disabled = false;
+        syncStaffApplyLabel();
+      }
+    };
+
+    if (pgStaffDryBtn) pgStaffDryBtn.onclick = () => runStaffRequest(false);
+    if (pgStaffApplyBtn) pgStaffApplyBtn.onclick = () => {
+      if (staffSelectedKeys.size === 0) {
+        __cliCtx.toast('Сначала загрузите предпросмотр и выберите записи.', true);
+        return;
+      }
+      if (pgStaffConfirmBox) pgStaffConfirmBox.hidden = false;
+    };
+    if (pgStaffConfirmNo) pgStaffConfirmNo.onclick = () => {
+      if (pgStaffConfirmBox) pgStaffConfirmBox.hidden = true;
+    };
+    if (pgStaffConfirmYes) pgStaffConfirmYes.onclick = () => runStaffRequest(true);
 
     const tdefChk = __cliCtx.$('#tdef');
     const tdefBox = __cliCtx.$('#tdef_comps_box');

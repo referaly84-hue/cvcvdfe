@@ -7,6 +7,7 @@ import { computeGoalkeeperCompMetrics } from "./server_advanced_stats.ts";
 import { getAwayLogisticsLockInfo, isAwayOrTravelFixture } from "./server_away_logistics.ts";
 import { pubCommentatorBooth, resolveMatchCommentatorBooth } from "./src/broadcast_engine.ts";
 import { isManagedBundledLogo } from "./src/logos.ts";
+import { normalizeCoachReputation } from "./scripts/cleanup_staff_officials_core.mjs";
 
 export function registerPublicHelpersModule(__srvCtx: any) {
   Object.defineProperties(__srvCtx, {
@@ -87,14 +88,10 @@ function getCoachForTeam(tid) {
     if (foundHead) {
       const defCoach = __srvCtx.getTeamCoach(t.name, t.comp);
       const matchesDefault = defCoach && String(defCoach.name || "").trim().toLowerCase() === String(foundHead.name || "").trim().toLowerCase();
-      const rawRep = foundHead.reputation;
-      const numericRep = Number.isFinite(Number(rawRep)) && Number(rawRep) > 0
-        ? Number(rawRep)
-        : rawRep === "Высокая"
-          ? 80
-          : rawRep === "Стабильная"
-            ? 65
-            : (matchesDefault ? (Number(defCoach.reputation) || 75) : 65);
+      const numericRep = normalizeCoachReputation(
+        foundHead.reputation,
+        matchesDefault && Number(defCoach.reputation) > 0 ? Number(defCoach.reputation) : t.comp
+      );
       return {
         id: foundHead.id,
         name: foundHead.name,

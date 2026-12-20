@@ -9,6 +9,13 @@ import { registerAuthDbModule } from "../server_auth_db.ts";
 import { registerWeatherScoutsModule } from "../server_weather_scouts.ts";
 import { registerWorldDbModule } from "../server_world_db.ts";
 import { registerClubOpsModule } from "../server_club_ops.ts";
+import {
+  capOfficialBio,
+  isPlaceholderOfficialBio,
+  neutralOfficialBio,
+  normalizeCoachReputation,
+  normalizeCoachStyle
+} from "../scripts/cleanup_staff_officials_core.mjs";
 
 type TableMap = Record<string, Map<string, any>>;
 
@@ -26,6 +33,9 @@ function createTransactionalFakePg() {
     sessions: new Map(),
     players: new Map(),
     teams: new Map(),
+    staff: new Map(),
+    referees: new Map(),
+    assistants: new Map(),
   };
 
   const events: string[] = [];
@@ -156,6 +166,53 @@ function createTransactionalFakePg() {
         if (cur) {
           cur.data = JSON.parse(String(datas[i]));
         }
+      }
+      return { rowCount: ids.length, rows: [] };
+    }
+
+    const selectAll = sql.match(/^SELECT id, pos, data FROM (teams|staff|referees|assistants) ORDER BY pos, id$/i);
+    if (selectAll) {
+      const tbl = selectAll[1];
+      const rows = Array.from((target[tbl] || new Map()).values())
+        .sort((a: any, b: any) => (Number(a.pos) || 0) - (Number(b.pos) || 0) || String(a.id).localeCompare(String(b.id)))
+        .map((r: any) => ({
+          id: r.id,
+          pos: Number.isInteger(r.pos) ? r.pos : 0,
+          data: JSON.parse(JSON.stringify(r.data !== undefined ? r.data : r)),
+        }));
+      return { rowCount: rows.length, rows };
+    }
+
+    const createFixBackup = sql.match(/^CREATE TABLE ((?:staff|referees|assistants)_backup_fix_\d{14}) /i);
+    if (createFixBackup) {
+      target[createFixBackup[1]] = new Map();
+      return { rowCount: 0, rows: [] };
+    }
+
+    const insertFixBackup = sql.match(/^INSERT INTO ((?:staff|referees|assistants)_backup_fix_\d{14}) \(id, pos, data\) SELECT id, pos, data FROM (staff|referees|assistants) WHERE id = ANY\(\$1::text\[\]\)/i);
+    if (insertFixBackup) {
+      const bTable = target[insertFixBackup[1]];
+      const srcTable = target[insertFixBackup[2]];
+      if (!bTable || !srcTable) throw new Error(`Missing table for backup: ${insertFixBackup[1]} / ${insertFixBackup[2]}`);
+      for (const id of params[0] || []) {
+        const cur = srcTable.get(String(id));
+        if (cur) bTable.set(String(id), JSON.parse(JSON.stringify(cur)));
+      }
+      return { rowCount: (params[0] || []).length, rows: [] };
+    }
+
+    const upsertArray = sql.match(/^INSERT INTO (staff|referees|assistants) \(id, pos, data\) SELECT u\.id, u\.pos, u\.data::jsonb FROM unnest\(\$1::text\[\], \$2::integer\[\], \$3::text\[\]\)/i);
+    if (upsertArray) {
+      const tbl = upsertArray[1];
+      const ids: string[] = params[0] || [];
+      const positions: number[] = params[1] || [];
+      const datas: string[] = params[2] || [];
+      for (let i = 0; i < ids.length; i++) {
+        target[tbl].set(String(ids[i]), {
+          id: String(ids[i]),
+          pos: Number(positions[i]) || 0,
+          data: JSON.parse(String(datas[i])),
+        });
       }
       return { rowCount: ids.length, rows: [] };
     }
@@ -864,6 +921,181 @@ describe("PostgreSQL transactional lineup, dict, session & fallback safeguards",
       // 4. pgRequired && !pgActive returns 503
       srv.pgActive = false;
       const downRes = await fetch(`${base}/api/admin/database/cleanup-player-templates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: false }),
+      });
+      assert.equal(downRes.status, 503);
+    } finally {
+      server.closeAllConnections?.();
+      server.close();
+    }
+  });
+
+  it("normalizeCoachReputation, normalizeCoachStyle and capOfficialBio handle inconsistent types cleanly", () => {
+    assert.equal(normalizeCoachReputation(78, "rpl"), 78);
+    assert.equal(normalizeCoachReputation("Национальная", "rpl"), 72);
+    assert.equal(normalizeCoachReputation("Высокая", "fnl"), 78);
+    assert.equal(normalizeCoachReputation("Стабильная", "2lb_1"), 65);
+    assert.equal(normalizeCoachReputation(null, "rpl"), 72);
+    assert.equal(normalizeCoachReputation(undefined, "2lb_3"), 46);
+    assert.equal(normalizeCoachReputation(120, "rpl"), 95);
+    assert.equal(normalizeCoachReputation(10, "rpl"), 35);
+
+    assert.equal(normalizeCoachStyle("counter", "", "rpl"), "counter");
+    assert.equal(normalizeCoachStyle("", "Интенсивный прессинг", "rpl"), "press");
+    assert.equal(normalizeCoachStyle("Плотная оборона и контратаки", "", "fnl"), "counter");
+    assert.equal(normalizeCoachStyle("", "Строгая оборона", "fnl"), "bus");
+    assert.equal(normalizeCoachStyle("", "", "2lb_2"), "counter");
+
+    const placeholder = 'Нажмите «Сделать портрет (ИИ)», чтобы сформировать подробное портфолио ассистента.';
+    assert.equal(isPlaceholderOfficialBio(placeholder), true);
+    const neutral = neutralOfficialBio({ name: "Иван Петров", city: "Казань", leagues: ["rpl", "cup"] }, "assistant");
+    assert.match(neutral, /Иван Петров/);
+    assert.match(neutral, /Казань/);
+    assert.equal(isPlaceholderOfficialBio(neutral), false);
+    assert.equal(capOfficialBio(placeholder, { name: "Тест", city: "", leagues: ["fnl"] }, "assistant"), neutralOfficialBio({ name: "Тест", city: "", leagues: ["fnl"] }, "assistant"));
+    const longText = "Арбитр уверенно контролирует центр поля. ".repeat(60);
+    const capped = capOfficialBio(longText, { name: "Тест" }, "referee", 700);
+    assert.ok(capped.length <= 700);
+    assert.ok(capped.endsWith(".") || capped.endsWith("…"));
+  });
+
+  it("POST /api/admin/database/cleanup-staff-officials previews, rolls back, and selectively applies backup-protected fixes", async () => {
+    const { app, db, srv } = makeTestHarness();
+    const fakePg = createTransactionalFakePg();
+    srv.pool = fakePg.pool;
+    srv.pgActive = true;
+    srv.pgRequired = true;
+
+    const t1 = { id: "t1", name: "Клуб 1", comp: "rpl" };
+    const t2 = { id: "t2", name: "Клуб Без Тренера", comp: "2lb_3" };
+    const tVac = { id: "tv", name: "Вакантный", comp: "rpl", coachVacant: true };
+
+    const stStr = { id: "st_str", teamId: "t1", role: "head", name: "Евсеев", reputation: "Национальная", style: "" };
+    const stNull = { id: "st_null", teamId: "t1", role: "head", name: "Рахимов", reputation: null, style: "counter" };
+    const stDoc = { id: "st_doc", teamId: "t1", role: "doctor", name: "Доктор", reputation: null, style: "" };
+
+    const longRefBio = "Судья строго трактует фолы в штрафной площади. ".repeat(40);
+    const refLong = { id: "ref_long", name: "Карасёв", city: "Москва", leagues: ["rpl"], bio: longRefBio };
+    const refPh = { id: "ref_ph", name: "Заглушка Судья", city: "Пермь", leagues: ["fnl"], bio: 'Нажмите «Сделать портрет (ИИ)», чтобы сформировать подробное портфолио.' };
+
+    const asstPh = { id: "asst_1", name: "Максим Белокур", city: "", leagues: ["rpl", "cup"], bio: 'Нажмите «Сделать портрет (ИИ)», чтобы сформировать подробное портфолио ассистента.' };
+
+    db.teams = [t1, t2, tVac];
+    db.staff = [structuredClone(stStr), structuredClone(stNull), structuredClone(stDoc)];
+    db.referees = [structuredClone(refLong), structuredClone(refPh)];
+    db.assistants = [structuredClone(asstPh)];
+
+    fakePg.tables.teams.set("t1", { id: "t1", pos: 0, data: structuredClone(t1) });
+    fakePg.tables.teams.set("t2", { id: "t2", pos: 1, data: structuredClone(t2) });
+    fakePg.tables.teams.set("tv", { id: "tv", pos: 2, data: structuredClone(tVac) });
+    fakePg.tables.staff.set("st_str", { id: "st_str", pos: 0, data: structuredClone(stStr) });
+    fakePg.tables.staff.set("st_null", { id: "st_null", pos: 1, data: structuredClone(stNull) });
+    fakePg.tables.staff.set("st_doc", { id: "st_doc", pos: 2, data: structuredClone(stDoc) });
+    fakePg.tables.referees.set("ref_long", { id: "ref_long", pos: 0, data: structuredClone(refLong) });
+    fakePg.tables.referees.set("ref_ph", { id: "ref_ph", pos: 1, data: structuredClone(refPh) });
+    fakePg.tables.assistants.set("asst_1", { id: "asst_1", pos: 0, data: structuredClone(asstPh) });
+
+    srv.lastSynced.set("staff", new Map([["st_str", { pos: 0, json: JSON.stringify(stStr), h: "old_st" }]]));
+    srv.lastSynced.set("referees", new Map([["ref_long", { pos: 0, json: JSON.stringify(refLong), h: "old_ref" }]]));
+    srv.lastSynced.set("assistants", new Map([["asst_1", { pos: 0, json: JSON.stringify(asstPh), h: "old_asst" }]]));
+
+    const { server, base } = await startServer(app);
+    try {
+      // 1. Default dry-run detects staff reputation/style, missing head (skipping coachVacant), referee trim/placeholder, assistant placeholder (city NOT changed by default)
+      const dryRes = await fetch(`${base}/api/admin/database/cleanup-staff-officials`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: false, includeItems: true }),
+      });
+      assert.equal(dryRes.status, 200);
+      const dryBody: any = await dryRes.json();
+      assert.equal(dryBody.ok, 1);
+      assert.equal(dryBody.applied, false);
+      assert.equal(dryBody.reasonCounts["staff:reputation"], 2);
+      assert.equal(dryBody.reasonCounts["staff:style"], 1);
+      assert.equal(dryBody.reasonCounts["staff:missing_head"], 1);
+      assert.equal(dryBody.reasonCounts["referees:bio_trim"], 1);
+      assert.equal(dryBody.reasonCounts["referees:bio_placeholder"], 1);
+      assert.equal(dryBody.reasonCounts["assistants:bio_placeholder"], 1);
+      assert.equal(dryBody.reasonCounts["assistants:city_missing"], undefined);
+      assert.equal(dryBody.items.some((x: any) => x.id === "st_doc"), false, "Non-head staff should not be modified");
+      assert.equal(dryBody.items.some((x: any) => x.id === "staff_tv_head"), false, "coachVacant team must be skipped");
+      assert.equal(fakePg.tables.staff.get("st_str").data.reputation, "Национальная");
+
+      // 2. Empty selectedKeys on apply -> 400
+      const emptyRes = await fetch(`${base}/api/admin/database/cleanup-staff-officials`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: true, selectedKeys: [] }),
+      });
+      assert.equal(emptyRes.status, 400);
+
+      // 3. Failed COMMIT -> ROLLBACK + 503 + DB & memory untouched
+      fakePg.setFailOn(/COMMIT/);
+      const failRes = await fetch(`${base}/api/admin/database/cleanup-staff-officials`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: true, selectedKeys: ["staff:st_str", "referees:ref_long", "assistants:asst_1"] }),
+      });
+      assert.equal(failRes.status, 503);
+      assert.equal(fakePg.events.includes("ROLLBACK"), true);
+      assert.equal(fakePg.tables.staff.get("st_str").data.reputation, "Национальная");
+      assert.equal(db.staff[0].reputation, "Национальная");
+
+      // 4. Selective apply updates chosen rows + inserts missing head coach + creates backup tables + updates lastSynced
+      fakePg.setFailOn(null);
+      const applyRes = await fetch(`${base}/api/admin/database/cleanup-staff-officials`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          apply: true,
+          selectedKeys: ["staff:st_str", "staff:staff_t2_head", "referees:ref_long", "assistants:asst_1"],
+        }),
+      });
+      assert.equal(applyRes.status, 200);
+      const applyBody: any = await applyRes.json();
+      assert.equal(applyBody.ok, 1);
+      assert.equal(applyBody.applied, true);
+      assert.equal(applyBody.updateCount, 4);
+      assert.match(applyBody.backupTables.staff, /^staff_backup_fix_\d{14}$/);
+      assert.match(applyBody.backupTables.referees, /^referees_backup_fix_\d{14}$/);
+      assert.match(applyBody.backupTables.assistants, /^assistants_backup_fix_\d{14}$/);
+      assert.match(applyBody.rollbackSql, /DELETE FROM staff WHERE id IN \('staff_t2_head'\);/);
+
+      assert.equal(fakePg.tables.staff.get("st_str").data.reputation, 72);
+      assert.equal(fakePg.tables.staff.get("st_str").data.style, "possession");
+      assert.equal(fakePg.tables.staff.get("st_null").data.reputation, null, "Unselected coach must stay untouched");
+      assert.equal(fakePg.tables.staff.get("staff_t2_head").data.role, "head");
+      assert.equal(fakePg.tables.staff.get("staff_t2_head").data.reputation, 46);
+      assert.ok(fakePg.tables.referees.get("ref_long").data.bio.length <= 700);
+      assert.equal(isPlaceholderOfficialBio(fakePg.tables.referees.get("ref_ph").data.bio), true, "Unselected referee must stay untouched");
+      assert.equal(isPlaceholderOfficialBio(fakePg.tables.assistants.get("asst_1").data.bio), false);
+      assert.equal(fakePg.tables.assistants.get("asst_1").data.city, "", "City must stay empty when opt-in disabled");
+
+      // Memory & incremental sync updated immediately
+      assert.equal(db.staff.find((x: any) => x.id === "st_str").reputation, 72);
+      assert.ok(db.staff.some((x: any) => x.id === "staff_t2_head"));
+      assert.notEqual(srv.lastSynced.get("staff").get("st_str").h, "old_st");
+      assert.ok(srv.lastSynced.get("staff").has("staff_t2_head"));
+      assert.notEqual(srv.lastSynced.get("referees").get("ref_long").h, "old_ref");
+      assert.notEqual(srv.lastSynced.get("assistants").get("asst_1").h, "old_asst");
+      assert.equal(fakePg.stats().activeClients, 0);
+
+      // 5. Explicit opt-in for assistants:city_missing marks empty city as "Не указан"
+      const cityDry = await fetch(`${base}/api/admin/database/cleanup-staff-officials`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: false, reasons: ["assistants:city_missing"], includeItems: true }),
+      });
+      const cityBody: any = await cityDry.json();
+      assert.equal(cityBody.updateCount, 1);
+      assert.equal(cityBody.items[0].diffs[0].after, "Не указан");
+
+      // 6. pgRequired && !pgActive returns 503
+      srv.pgActive = false;
+      const downRes = await fetch(`${base}/api/admin/database/cleanup-staff-officials`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ apply: false }),

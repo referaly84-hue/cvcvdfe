@@ -3,6 +3,7 @@
 import type { Express } from "express";
 import { checkBankSpendingLimit } from "./server_club_bank.ts";
 import type { FriendlyTieBreakerMode, ServerContext } from "./server_types.ts";
+import { normalizeCoachReputation } from "./scripts/cleanup_staff_officials_core.mjs";
 
 export function registerClubOpsModule(app: Express, __srvCtx: ServerContext) {
   Object.defineProperties(__srvCtx, {
@@ -3562,11 +3563,8 @@ __srvCtx.app.get("/api/club/staff/market", __srvCtx.needClub, (req, res) => {
     );
   }
   const repScore = (m: any): number => {
-    const raw = m?.reputation;
-    if (Number.isFinite(Number(raw)) && Number(raw) > 0) return Number(raw);
-    if (raw === "Высокая") return 80;
-    if (raw === "Стабильная") return 65;
-    return 50;
+    const comp = m?.teamId ? __srvCtx.team(m.teamId)?.comp : "";
+    return normalizeCoachReputation(m?.reputation, comp || 50);
   };
   const total = list.length;
   list = list.sort((a, b) => {
@@ -3593,7 +3591,7 @@ __srvCtx.app.get("/api/club/staff/market", __srvCtx.needClub, (req, res) => {
         age: m.age,
         nationality: m.nationality,
         specialty: isAdmin ? (m.specialty || "") : "",
-        reputation: m.reputation,
+        reputation: m.role === "head" ? repScore(m) : (Number.isFinite(Number(m.reputation)) && Number(m.reputation) > 0 ? Math.round(Number(m.reputation)) : null),
         styleTitle: isAdmin ? (m.styleTitle || "") : "",
         favoriteFormation: isAdmin ? (m.favoriteFormation || "") : "",
         teamId: m.teamId || null,

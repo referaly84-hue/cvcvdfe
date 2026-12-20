@@ -10,6 +10,7 @@ import { computePlayerMood } from "./server_player_morale.ts";
 import { getPublicClubDirectorSummary } from "./server_relationships.ts";
 import { buildStadiumMatchImpact } from "./server_stadium_activities.ts";
 import { STADIUM_CATEGORIES, STADIUM_PITCH_TYPES, STADIUM_ROOF_TYPES, StadiumRecord } from "./src/stadiums_catalog.ts";
+import { normalizeCoachReputation } from "./scripts/cleanup_staff_officials_core.mjs";
 
 export function registerPublicRoutesModule(app: Express, __srvCtx: any) {
 
@@ -773,7 +774,7 @@ __srvCtx.app.post("/api/coach/:teamId", __srvCtx.admin, (req, res) => {
     name: b.name ? String(b.name).trim() : cur.name,
     style: b.style && ["bus", "counter", "possession", "attack", "press"].includes(b.style) ? b.style : cur.style,
     favoriteFormation: b.favoriteFormation || cur.favoriteFormation,
-    reputation: Number(b.reputation) || cur.reputation,
+    reputation: normalizeCoachReputation(b.reputation, Number(cur.reputation) || t.comp),
     temperament: b.temperament || cur.temperament,
     quote: b.quote || cur.quote
   };
@@ -1977,7 +1978,7 @@ __srvCtx.app.get("/api/coaches/search", (req, res) => {
     nationality: m.nationality || "",
     styleTitle: isAdmin ? (m.styleTitle || "") : "",
     favoriteFormation: isAdmin ? (m.favoriteFormation || "") : "",
-    reputation: m.reputation || null,
+    reputation: m.role === "head" ? normalizeCoachReputation(m.reputation, m.teamId ? __srvCtx.team(m.teamId)?.comp : "") : (Number.isFinite(Number(m.reputation)) && Number(m.reputation) > 0 ? Math.round(Number(m.reputation)) : null),
     specialty: isAdmin ? (m.specialty || "") : "",
     teamId: m.teamId || null,
     teamName: m.teamId ? __srvCtx.tn(m.teamId) : (m.formerClub ? `Свободный (экс-${m.formerClub})` : "Свободный тренер"),
@@ -2008,7 +2009,7 @@ __srvCtx.app.get("/api/coach-profile/:id/stats", (req, res) => {
       style: isAdmin ? (m.style || "") : "",
       styleTitle: isAdmin ? (m.styleTitle || "") : "",
       favoriteFormation: isAdmin ? (m.favoriteFormation || "") : "",
-      reputation: m.reputation || null,
+      reputation: m.role === "head" ? normalizeCoachReputation(m.reputation, curTeam?.comp || "") : (Number.isFinite(Number(m.reputation)) && Number(m.reputation) > 0 ? Math.round(Number(m.reputation)) : null),
       temperament: isAdmin ? (m.temperament || "") : "",
       quote: isAdmin ? (m.quote || "") : "",
       teamId: m.teamId || null,

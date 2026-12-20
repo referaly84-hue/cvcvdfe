@@ -3,6 +3,12 @@
 // Extracted from server.ts (69 top-level declarations, 6 routes).
 import type { Express } from "express";
 import { ALLOWED_CLEANUP_REASONS, buildCleanupBackupTableName, buildCleanupPlan } from "./scripts/cleanup_player_templates_core.mjs";
+import {
+  ALLOWED_STAFF_OFFICIALS_REASONS,
+  buildStaffOfficialsBackupTableName,
+  buildStaffOfficialsCleanupPlan,
+  neutralOfficialBio
+} from "./scripts/cleanup_staff_officials_core.mjs";
 
 export function registerAuthDbModule(app: Express, __srvCtx: any) {
   Object.defineProperties(__srvCtx, {
@@ -1133,7 +1139,7 @@ function load() {
       leagues: [...a.leagues],
       rating: 0,
       matches: 0,
-      bio: "\u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u0421\u0434\u0435\u043B\u0430\u0442\u044C \u043F\u043E\u0440\u0442\u0440\u0435\u0442 (\u0418\u0418)\xBB, \u0447\u0442\u043E\u0431\u044B \u0441\u0444\u043E\u0440\u043C\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u043F\u043E\u0434\u0440\u043E\u0431\u043D\u043E\u0435 \u043F\u043E\u0440\u0442\u0444\u043E\u043B\u0438\u043E \u0430\u0441\u0441\u0438\u0441\u0442\u0435\u043D\u0442\u0430."
+      bio: neutralOfficialBio(a, "assistant")
     }));
   }
   const yCur = parseInt(String(__srvCtx.db.settings?.season || __srvCtx.S()).slice(0, 4), 10) || 2026;
@@ -1264,7 +1270,7 @@ function load() {
           leagues: [...defAsst.leagues],
           rating: 0,
           matches: 0,
-          bio: "\u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u0421\u0434\u0435\u043B\u0430\u0442\u044C \u043F\u043E\u0440\u0442\u0440\u0435\u0442 (\u0418\u0418)\xBB, \u0447\u0442\u043E\u0431\u044B \u0441\u0444\u043E\u0440\u043C\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u043F\u043E\u0434\u0440\u043E\u0431\u043D\u043E\u0435 \u043F\u043E\u0440\u0442\u0444\u043E\u043B\u0438\u043E \u0430\u0441\u0441\u0438\u0441\u0442\u0435\u043D\u0442\u0430."
+          bio: neutralOfficialBio(defAsst, "assistant")
         });
       }
     }
@@ -1847,6 +1853,216 @@ __srvCtx.app.post("/api/admin/database/cleanup-player-templates", __srvCtx.admin
     items: plan.items || [],
     itemsTruncated: Boolean(plan.itemsTruncated),
     backupTable: null,
+    rollbackSql: ""
+  });
+});
+__srvCtx.app.post("/api/admin/database/cleanup-staff-officials", __srvCtx.admin, async (req, res) => {
+  const apply = Boolean(req.body?.apply);
+  const includeItems = req.body?.includeItems !== false;
+  const trimRefBioMax = Math.max(200, Math.min(2000, Number(req.body?.trimRefBioMax) || 700));
+  const trimAsstBioMax = Math.max(150, Math.min(1500, Number(req.body?.trimAsstBioMax) || 450));
+  const rawReasons = Array.isArray(req.body?.reasons) ? req.body.reasons : null;
+  const reasons = rawReasons
+    ? rawReasons.map((x: any) => String(x || "")).filter((x: string) => ALLOWED_STAFF_OFFICIALS_REASONS.has(x))
+    : null;
+  const hasSelectedKeys = Array.isArray(req.body?.selectedKeys);
+  const selectedSet = hasSelectedKeys
+    ? new Set<string>(req.body.selectedKeys.map((x: any) => String(x || "").trim()).filter(Boolean))
+    : null;
+  if (apply && hasSelectedKeys && selectedSet!.size === 0) {
+    return __srvCtx.fail(res, "Выберите хотя бы одну запись для исправления.", 400);
+  }
+  if (pgRequired && !pgActive) {
+    return __srvCtx.fail(res, "База данных PostgreSQL временно недоступна — правки штаба и судей не выполнены.", 503);
+  }
+  const coachLookup = typeof __srvCtx.getTeamCoach === "function" ? __srvCtx.getTeamCoach : null;
+  if (pgActive && pool) {
+    let teamsRes: any, staffRes: any, refRes: any, asstRes: any;
+    try {
+      [teamsRes, staffRes, refRes, asstRes] = await Promise.all([
+        pool.query("SELECT id, pos, data FROM teams ORDER BY pos, id"),
+        pool.query("SELECT id, pos, data FROM staff ORDER BY pos, id"),
+        pool.query("SELECT id, pos, data FROM referees ORDER BY pos, id"),
+        pool.query("SELECT id, pos, data FROM assistants ORDER BY pos, id")
+      ]);
+    } catch (e: any) {
+      console.error("PostgreSQL: ошибка чтения staff/referees/assistants для очистки:", e?.message || e);
+      __srvCtx.stabilityCtrl?.recordDatabaseError("PostgreSQL cleanup-staff-officials(select)", e);
+      return __srvCtx.fail(res, "Не удалось прочитать таблицы штаба и судей из PostgreSQL: " + (e?.message || e), 503);
+    }
+    const plan = buildStaffOfficialsCleanupPlan({
+      teams: teamsRes.rows,
+      staff: staffRes.rows,
+      referees: refRes.rows,
+      assistants: asstRes.rows,
+      getTeamCoach: coachLookup,
+      trimRefBioMax,
+      trimAsstBioMax,
+      reasons,
+      includeItems: !apply && includeItems
+    });
+    const targetUpdates = selectedSet ? plan.toUpdate.filter((x: any) => selectedSet.has(String(x.key))) : plan.toUpdate;
+    if (!apply || !targetUpdates.length) {
+      return res.json({
+        ok: 1,
+        mode: apply ? "apply" : "dry-run",
+        applied: false,
+        storage: "postgresql",
+        totalScanned: plan.totalScanned,
+        updateCount: apply ? targetUpdates.length : plan.updateCount,
+        countsByTable: plan.countsByTable,
+        reasonCounts: plan.reasonCounts,
+        items: plan.items || [],
+        itemsTruncated: Boolean(plan.itemsTruncated),
+        backupTables: {},
+        rollbackSql: ""
+      });
+    }
+    const byTable: Record<string, any[]> = { staff: [], referees: [], assistants: [] };
+    for (const entry of targetUpdates) {
+      if (byTable[entry.table]) byTable[entry.table].push(entry);
+    }
+    const backupTables: Record<string, string> = {};
+    const rollbackSqlParts: string[] = [];
+    const savedAt = Date.now();
+    const c = await pool.connect();
+    try {
+      await c.query("BEGIN");
+      for (const table of ["staff", "referees", "assistants"] as const) {
+        const entries = byTable[table];
+        if (!entries.length) continue;
+        const updateIds = entries.filter((x) => x.action === "update").map((x) => x.id);
+        if (updateIds.length) {
+          const backupTable = buildStaffOfficialsBackupTableName(table);
+          if (!/^(staff|referees|assistants)_backup_fix_\d{14}$/.test(backupTable)) {
+            throw new Error("Некорректное имя резервной таблицы: " + backupTable);
+          }
+          backupTables[table] = backupTable;
+          await c.query(`CREATE TABLE ${backupTable} (id text PRIMARY KEY, pos integer NOT NULL, data jsonb NOT NULL)`);
+          await c.query(
+            `INSERT INTO ${backupTable} (id, pos, data) SELECT id, pos, data FROM ${table} WHERE id = ANY($1::text[])`,
+            [updateIds]
+          );
+          rollbackSqlParts.push(`UPDATE ${table} t SET data = b.data FROM ${backupTable} b WHERE t.id = b.id;`);
+        }
+        const insertIds = entries.filter((x) => x.action === "insert").map((x) => x.id);
+        if (insertIds.length) {
+          rollbackSqlParts.push(`DELETE FROM ${table} WHERE id IN (${insertIds.map((id) => `'${String(id).replace(/'/g, "''")}'`).join(", ")});`);
+        }
+        const ids = entries.map((x) => x.id);
+        const positions = entries.map((x) => x.pos);
+        const payloads = entries.map((x) => JSON.stringify(x.next));
+        await c.query(
+          `INSERT INTO ${table} (id, pos, data)
+           SELECT u.id, u.pos, u.data::jsonb
+           FROM unnest($1::text[], $2::integer[], $3::text[]) AS u(id, pos, data)
+           ON CONFLICT (id) DO UPDATE SET pos = EXCLUDED.pos, data = EXCLUDED.data`,
+          [ids, positions, payloads]
+        );
+      }
+      await c.query(
+        `INSERT INTO meta (key, value) VALUES ('saved_at', $1::jsonb)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        [String(savedAt)]
+      );
+      await c.query("COMMIT");
+    } catch (e: any) {
+      await c.query("ROLLBACK").catch(() => {});
+      console.error("PostgreSQL: ошибка исправления staff/referees/assistants:", e?.message || e);
+      __srvCtx.stabilityCtrl?.recordDatabaseError("PostgreSQL cleanup-staff-officials", e);
+      return __srvCtx.fail(res, "Ошибка транзакции PostgreSQL — изменения отменены: " + (e?.message || e), 503);
+    } finally {
+      c.release();
+    }
+    const appliedReasonCounts: Record<string, number> = {};
+    const appliedByTable: Record<string, number> = { staff: 0, referees: 0, assistants: 0 };
+    for (const table of ["staff", "referees", "assistants"] as const) {
+      const entries = byTable[table];
+      if (!entries.length) continue;
+      appliedByTable[table] = entries.length;
+      if (!Array.isArray(__srvCtx.db[table])) __srvCtx.db[table] = [];
+      const arr = __srvCtx.db[table];
+      const byId = new Map<string, number>();
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i]?.id) byId.set(arr[i].id, i);
+      }
+      const syncMap = lastSynced.get(table);
+      for (const entry of entries) {
+        const idx = byId.get(entry.id);
+        if (idx !== undefined) {
+          arr[idx] = entry.next;
+        } else {
+          arr.push(entry.next);
+          byId.set(entry.id, arr.length - 1);
+        }
+        if (syncMap) {
+          const pos = Number.isInteger(entry.pos) ? entry.pos : (syncMap.get(entry.id)?.pos ?? 0);
+          const json = jstr(entry.next);
+          syncMap.set(entry.id, { pos, json, h: md5(pos + "|" + json) });
+        }
+        for (const ch of entry.changes) appliedReasonCounts[ch] = (appliedReasonCounts[ch] || 0) + 1;
+      }
+    }
+    if (__srvCtx.db) __srvCtx.db._savedAt = Math.max(Number(__srvCtx.db._savedAt) || 0, savedAt);
+    if (typeof __srvCtx.invalidateAgg === "function") __srvCtx.invalidateAgg();
+    return res.json({
+      ok: 1,
+      mode: "apply",
+      applied: true,
+      appliedKeys: targetUpdates.map((x: any) => x.key),
+      storage: "postgresql",
+      totalScanned: plan.totalScanned,
+      updateCount: targetUpdates.length,
+      countsByTable: appliedByTable,
+      reasonCounts: appliedReasonCounts,
+      backupTables,
+      rollbackSql: rollbackSqlParts.join("\n")
+    });
+  }
+  const plan = buildStaffOfficialsCleanupPlan({
+    teams: Array.isArray(__srvCtx.db?.teams) ? __srvCtx.db.teams : [],
+    staff: Array.isArray(__srvCtx.db?.staff) ? __srvCtx.db.staff : [],
+    referees: Array.isArray(__srvCtx.db?.referees) ? __srvCtx.db.referees : [],
+    assistants: Array.isArray(__srvCtx.db?.assistants) ? __srvCtx.db.assistants : [],
+    getTeamCoach: coachLookup,
+    trimRefBioMax,
+    trimAsstBioMax,
+    reasons,
+    includeItems: !apply && includeItems
+  });
+  const targetUpdates = selectedSet ? plan.toUpdate.filter((x: any) => selectedSet.has(String(x.key))) : plan.toUpdate;
+  if (apply && targetUpdates.length > 0) {
+    for (const table of ["staff", "referees", "assistants"] as const) {
+      const entries = targetUpdates.filter((x: any) => x.table === table);
+      if (!entries.length) continue;
+      if (!Array.isArray(__srvCtx.db[table])) __srvCtx.db[table] = [];
+      const arr = __srvCtx.db[table];
+      const byId = new Map<string, number>();
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i]?.id) byId.set(arr[i].id, i);
+      }
+      for (const entry of entries) {
+        const idx = byId.get(entry.id);
+        if (idx !== undefined) arr[idx] = entry.next;
+        else arr.push(entry.next);
+      }
+    }
+    __srvCtx.saveNow(true);
+    if (typeof __srvCtx.invalidateAgg === "function") __srvCtx.invalidateAgg();
+  }
+  return res.json({
+    ok: 1,
+    mode: apply ? "apply" : "dry-run",
+    applied: Boolean(apply && targetUpdates.length > 0),
+    appliedKeys: apply ? targetUpdates.map((x: any) => x.key) : [],
+    storage: "local",
+    totalScanned: plan.totalScanned,
+    updateCount: apply ? targetUpdates.length : plan.updateCount,
+    countsByTable: plan.countsByTable,
+    reasonCounts: plan.reasonCounts,
+    items: plan.items || [],
+    itemsTruncated: Boolean(plan.itemsTruncated),
+    backupTables: {},
     rollbackSql: ""
   });
 });

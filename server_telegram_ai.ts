@@ -2,6 +2,7 @@
 // Telegram bot, AI queue/settings & portrait generation
 // Extracted from server.ts (51 top-level declarations, 22 routes).
 import type { Express } from "express";
+import { normalizeCoachReputation } from "./scripts/cleanup_staff_officials_core.mjs";
 
 export function registerTelegramAiModule(app: Express, __srvCtx: any) {
   Object.defineProperties(__srvCtx, {
@@ -3484,13 +3485,15 @@ function applyStaffPortrait(m, c) {
   if (a >= 25 && a <= 85) m.age = Math.round(a);
   if (c.nationality) m.nationality = __srvCtx.cleanStr(c.nationality, 40);
   if (c.specialty) m.specialty = __srvCtx.cleanStr(c.specialty, 300);
-  if (c.bio) m.bio = __srvCtx.cleanStr(c.bio, 1200);
+  if (c.bio) m.bio = __srvCtx.cleanStr(c.bio, 900);
   if (m.role === "head") {
     if (["possession", "press", "counter", "attack", "bus"].includes(c.style)) m.style = c.style;
     if (c.styleTitle) m.styleTitle = __srvCtx.cleanStr(c.styleTitle, 80);
     if (/^\d(-\d){1,3}$/.test(String(c.favoriteFormation || "").trim())) m.favoriteFormation = String(c.favoriteFormation).trim();
-    const r = Number(c.reputation);
-    if (r >= 30 && r <= 99) m.reputation = Math.round(r);
+    if (c.reputation !== undefined && c.reputation !== null && String(c.reputation).trim() !== "") {
+      const tmComp = m.teamId ? __srvCtx.team(m.teamId)?.comp : "";
+      m.reputation = normalizeCoachReputation(c.reputation, tmComp || 65);
+    }
     if (c.temperament) m.temperament = __srvCtx.cleanStr(c.temperament, 60);
     if (c.quote) m.quote = __srvCtx.cleanStr(c.quote, 200);
   }

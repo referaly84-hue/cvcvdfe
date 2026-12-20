@@ -1064,7 +1064,7 @@ export function buildEngineAndRegressionSuites(): DiagnosticSuiteDef[] {
               { update_id: 900004, message: { message_id: 4, date: nowSec - 3600, chat: { id: 333444555, type: "private" }, from: { id: 333444555, is_bot: false, first_name: "Старый" }, text: "/start" } },
             ], { skipStaleBeforeSec: nowSec - 600, sendReply });
             assert.equal(res1.startRepliesSent, 1);
-            assert.match(replies[0].text, /Добро пожаловать в приложение — Вирт РПЛ/);
+            assert.match(replies[0].text, /Добро пожаловать в приложение — VRPL\./);
             assert.equal(db.settings.tgBotUpdateOffset, 900005);
             const res2 = await srv.processIncomingTelegramUpdates("test-token", [
               { update_id: 900001, message: { message_id: 1, date: nowSec, chat: { id: 123456789, type: "private" }, from: { id: 123456789, is_bot: false, first_name: "Максим" }, text: "/start" } },

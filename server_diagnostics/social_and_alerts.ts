@@ -973,7 +973,7 @@ export function buildSocialAndAlertSuites(): DiagnosticSuiteDef[] {
               const body = init?.body ? JSON.parse(String(init.body)) : {};
               const okJson = (result: any) =>
                 new Response(JSON.stringify({ ok: true, result }), { status: 200, headers: { "content-type": "application/json" } });
-              if (method === "getMe") return okJson({ id: 7123456789, is_bot: true, first_name: "Вирт РПЛ", username: "RPLVIRT_bot" });
+              if (method === "getMe") return okJson({ id: 7123456789, is_bot: true, first_name: "VRPL", username: "RPLVIRT_bot" });
               if (method === "getWebhookInfo") return okJson({ url: webhookUrl, has_custom_certificate: false, pending_update_count: webhookUrl ? 3 : 0, ip_address: webhookUrl ? "185.10.10.10" : "" });
               if (method === "getChatMenuButton") return okJson(menuButton);
               if (method === "getMyDescription") return okJson({ description });
@@ -1047,7 +1047,7 @@ export function buildSocialAndAlertSuites(): DiagnosticSuiteDef[] {
               const body = init?.body ? JSON.parse(String(init.body)) : {};
               const okJson = (result: any) =>
                 new Response(JSON.stringify({ ok: true, result }), { status: 200, headers: { "content-type": "application/json" } });
-              if (method === "getMe") return okJson({ id: 7123456789, is_bot: true, first_name: "Вирт РПЛ", username: "RPLVIRT_bot" });
+              if (method === "getMe") return okJson({ id: 7123456789, is_bot: true, first_name: "VRPL", username: "RPLVIRT_bot" });
               if (method === "getWebhookInfo") return okJson({ url: "", has_custom_certificate: false, pending_update_count: 0 });
               if (method === "getChatMenuButton") return okJson({ type: "default" });
               if (method === "getMyDescription") return okJson({ description: "" });

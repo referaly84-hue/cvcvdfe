@@ -897,7 +897,7 @@ describe("Regression fixes for audit exploits & coaching impact", () => {
     assert.equal(res1.startRepliesSent, 1);
     assert.equal(replies.length, 1);
     assert.equal(replies[0].chatId, "123456789");
-    assert.match(replies[0].text, /Добро пожаловать в приложение — Вирт РПЛ/);
+    assert.match(replies[0].text, /Добро пожаловать в приложение — VRPL\./);
     assert.match(replies[0].text, /https:\/\/t\.me\/vrplkw/);
     assert.match(replies[0].text, /@Maks_A77/);
     assert.ok(db.telegramUsers.tg_123456789);

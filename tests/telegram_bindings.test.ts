@@ -81,7 +81,7 @@ describe("Telegram Bot Bindings Inspector & Unbinder API", () => {
         });
 
       if (method === "getMe") {
-        return okJson({ id: 7123456789, is_bot: true, first_name: "Вирт РПЛ", username: "RPLVIRT_bot" });
+        return okJson({ id: 7123456789, is_bot: true, first_name: "VRPL", username: "RPLVIRT_bot" });
       }
       if (method === "getWebhookInfo") {
         return okJson({
@@ -222,7 +222,7 @@ describe("Telegram Bot Bindings Inspector & Unbinder API", () => {
           headers: { "content-type": "application/json" },
         });
 
-      if (method === "getMe") return okJson({ id: 7123456789, is_bot: true, first_name: "Вирт РПЛ", username: "RPLVIRT_bot" });
+      if (method === "getMe") return okJson({ id: 7123456789, is_bot: true, first_name: "VRPL", username: "RPLVIRT_bot" });
       if (method === "getWebhookInfo") return okJson({ url: "", has_custom_certificate: false, pending_update_count: 0 });
       if (method === "getChatMenuButton") return okJson({ type: "default" });
       if (method === "getMyDescription") return okJson({ description: "" });

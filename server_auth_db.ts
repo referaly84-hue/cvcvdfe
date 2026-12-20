@@ -2,6 +2,7 @@
 // Auth, secrets, PostgreSQL/file database & sync
 // Extracted from server.ts (69 top-level declarations, 6 routes).
 import type { Express } from "express";
+import { buildCleanupBackupTableName, buildCleanupPlan } from "./scripts/cleanup_player_templates_core.mjs";
 
 export function registerAuthDbModule(app: Express, __srvCtx: any) {
   Object.defineProperties(__srvCtx, {
@@ -1677,6 +1678,153 @@ __srvCtx.app.post("/api/admin/database/reconnect", __srvCtx.admin, async (req, r
     return res.status(503).json({ ...r, ok: 0, error: r.pgError || "PostgreSQL недоступен" });
   }
   res.json({ ...r, ok: 1 });
+});
+__srvCtx.app.post("/api/admin/database/cleanup-player-templates", __srvCtx.admin, async (req, res) => {
+  const apply = Boolean(req.body?.apply);
+  const trimLong = Boolean(req.body?.trimLong);
+  if (pgRequired && !pgActive) {
+    return __srvCtx.fail(res, "База данных PostgreSQL временно недоступна — очистка описаний не выполнена.", 503);
+  }
+  if (pgActive && pool) {
+    let qRes: any;
+    try {
+      qRes = await pool.query(`
+        SELECT p.id, p.pos, p.team_id, p.data, coalesce(t.comp, 'FREE') AS comp, coalesce(t.name, 'Без клуба') AS team_name
+        FROM players p
+        LEFT JOIN teams t ON t.id = p.team_id
+        ORDER BY p.pos, p.id
+      `);
+    } catch (e: any) {
+      console.error("PostgreSQL: ошибка чтения игроков для очистки шаблонов:", e?.message || e);
+      __srvCtx.stabilityCtrl?.recordDatabaseError("PostgreSQL cleanup-player-templates(select)", e);
+      return __srvCtx.fail(res, "Не удалось прочитать игроков из PostgreSQL: " + (e?.message || e), 503);
+    }
+    const plan = buildCleanupPlan(qRes.rows, { trimLong });
+    if (!apply || !plan.updateCount) {
+      return res.json({
+        ok: 1,
+        mode: apply ? "apply" : "dry-run",
+        applied: false,
+        trimLong,
+        storage: "postgresql",
+        totalPlayers: plan.totalPlayers,
+        updateCount: plan.updateCount,
+        reasonCounts: plan.reasonCounts,
+        byComp: plan.byComp,
+        samples: plan.samples,
+        backupTable: null,
+        rollbackSql: ""
+      });
+    }
+    const backupTable = buildCleanupBackupTableName();
+    if (!/^players_backup_tpl_\d{14}$/.test(backupTable)) {
+      return __srvCtx.fail(res, "Некорректное имя резервной таблицы", 500);
+    }
+    const savedAt = Date.now();
+    const c = await pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query(`CREATE TABLE ${backupTable} (id text PRIMARY KEY, pos integer NOT NULL, data jsonb NOT NULL)`);
+      const ids = plan.toUpdate.map((x: any) => x.id);
+      await c.query(
+        `INSERT INTO ${backupTable} (id, pos, data) SELECT id, pos, data FROM players WHERE id = ANY($1::text[])`,
+        [ids]
+      );
+      const CHUNK = 250;
+      for (let i = 0; i < plan.toUpdate.length; i += CHUNK) {
+        const part = plan.toUpdate.slice(i, i + CHUNK);
+        const pIds = part.map((x: any) => x.id);
+        const pData = part.map((x: any) => JSON.stringify(x.next));
+        await c.query(
+          `UPDATE players AS p
+           SET data = u.data::jsonb
+           FROM unnest($1::text[], $2::text[]) AS u(id, data)
+           WHERE p.id = u.id`,
+          [pIds, pData]
+        );
+      }
+      await c.query(
+        `INSERT INTO meta (key, value) VALUES ('saved_at', $1::jsonb)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        [String(savedAt)]
+      );
+      await c.query("COMMIT");
+    } catch (e: any) {
+      await c.query("ROLLBACK").catch(() => {});
+      console.error("PostgreSQL: ошибка очистки шаблонных описаний игроков:", e?.message || e);
+      __srvCtx.stabilityCtrl?.recordDatabaseError("PostgreSQL cleanup-player-templates", e);
+      return __srvCtx.fail(res, "Ошибка транзакции PostgreSQL — изменения отменены: " + (e?.message || e), 503);
+    } finally {
+      c.release();
+    }
+    const updatedMap = new Map<string, any>();
+    for (const item of plan.toUpdate) updatedMap.set(item.id, item);
+    if (Array.isArray(__srvCtx.db?.players)) {
+      for (let i = 0; i < __srvCtx.db.players.length; i++) {
+        const p = __srvCtx.db.players[i];
+        const u = p?.id ? updatedMap.get(p.id) : null;
+        if (u) __srvCtx.db.players[i] = u.next;
+      }
+    }
+    const prevPlayersSync = lastSynced.get("players");
+    if (prevPlayersSync) {
+      for (const item of plan.toUpdate) {
+        const pos = Number.isInteger(item.pos) ? item.pos : (prevPlayersSync.get(item.id)?.pos ?? 0);
+        const json = jstr(item.next);
+        prevPlayersSync.set(item.id, { pos, json, h: md5(pos + "|" + json) });
+      }
+    }
+    if (__srvCtx.db) __srvCtx.db._savedAt = Math.max(Number(__srvCtx.db._savedAt) || 0, savedAt);
+    if (typeof __srvCtx.invalidateAgg === "function") __srvCtx.invalidateAgg();
+    return res.json({
+      ok: 1,
+      mode: "apply",
+      applied: true,
+      trimLong,
+      storage: "postgresql",
+      totalPlayers: plan.totalPlayers,
+      updateCount: plan.updateCount,
+      reasonCounts: plan.reasonCounts,
+      byComp: plan.byComp,
+      samples: plan.samples,
+      backupTable,
+      rollbackSql: `UPDATE players p SET data = b.data FROM ${backupTable} b WHERE p.id = b.id;`
+    });
+  }
+  const teamMap = new Map<string, any>((__srvCtx.db?.teams || []).map((t: any) => [t.id, t]));
+  const rows = (__srvCtx.db?.players || []).map((p: any, idx: number) => {
+    const t = p?.teamId ? teamMap.get(p.teamId) : null;
+    return {
+      id: p.id,
+      pos: idx,
+      team_id: p.teamId || null,
+      data: p,
+      comp: t?.comp || "FREE",
+      team_name: t?.name || "Без клуба"
+    };
+  });
+  const plan = buildCleanupPlan(rows, { trimLong });
+  if (apply && plan.updateCount > 0) {
+    const updatedMap = new Map<string, any>();
+    for (const item of plan.toUpdate) updatedMap.set(item.id, item.next);
+    __srvCtx.db.players = (__srvCtx.db.players || []).map((p: any) => (p?.id && updatedMap.has(p.id) ? updatedMap.get(p.id) : p));
+    __srvCtx.saveNow(true);
+    if (typeof __srvCtx.invalidateAgg === "function") __srvCtx.invalidateAgg();
+  }
+  return res.json({
+    ok: 1,
+    mode: apply ? "apply" : "dry-run",
+    applied: Boolean(apply && plan.updateCount > 0),
+    trimLong,
+    storage: "local",
+    totalPlayers: plan.totalPlayers,
+    updateCount: plan.updateCount,
+    reasonCounts: plan.reasonCounts,
+    byComp: plan.byComp,
+    samples: plan.samples,
+    backupTable: null,
+    rollbackSql: ""
+  });
 });
 __srvCtx.app.post("/api/admin/database/wipe", __srvCtx.admin, async (req, res) => {
   await __srvCtx.stabilityCtrl?.ensurePreUpdateBackup("database_wipe", "Перед полной очисткой базы данных", { forceEvenIfDisabled: true, includeMatches: true });

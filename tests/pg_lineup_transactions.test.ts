@@ -24,6 +24,8 @@ function createTransactionalFakePg() {
     kv: new Map(),
     meta: new Map(),
     sessions: new Map(),
+    players: new Map(),
+    teams: new Map(),
   };
 
   const events: string[] = [];
@@ -112,6 +114,50 @@ function createTransactionalFakePg() {
       if (!target[table]) throw new Error(`Unknown table: ${table}`);
       target[table].set(String(params[0]), JSON.parse(String(params[1])));
       return { rowCount: 1, rows: [] };
+    }
+
+    if (/^SELECT p\.id, p\.pos, p\.team_id, p\.data/i.test(sql)) {
+      const rows = Array.from(target.players.values()).map((r: any) => {
+        const t = r.data?.teamId ? target.teams.get(r.data.teamId) : null;
+        return {
+          id: r.id,
+          pos: r.pos,
+          team_id: r.data?.teamId || null,
+          data: JSON.parse(JSON.stringify(r.data)),
+          comp: t?.comp || "FREE",
+          team_name: t?.name || "Без клуба",
+        };
+      });
+      return { rowCount: rows.length, rows };
+    }
+
+    const createBackup = sql.match(/^CREATE TABLE (players_backup_tpl_\d{14}) /i);
+    if (createBackup) {
+      target[createBackup[1]] = new Map();
+      return { rowCount: 0, rows: [] };
+    }
+
+    const insertBackup = sql.match(/^INSERT INTO (players_backup_tpl_\d{14}) \(id, pos, data\) SELECT id, pos, data FROM players WHERE id = ANY\(\$1::text\[\]\)/i);
+    if (insertBackup) {
+      const bTable = target[insertBackup[1]];
+      if (!bTable) throw new Error(`Missing backup table: ${insertBackup[1]}`);
+      for (const id of params[0] || []) {
+        const cur = target.players.get(String(id));
+        if (cur) bTable.set(String(id), JSON.parse(JSON.stringify(cur)));
+      }
+      return { rowCount: (params[0] || []).length, rows: [] };
+    }
+
+    if (/^UPDATE players AS p SET data = u\.data::jsonb FROM unnest\(\$1::text\[\], \$2::text\[\]\)/i.test(sql)) {
+      const ids: string[] = params[0] || [];
+      const datas: string[] = params[1] || [];
+      for (let i = 0; i < ids.length; i++) {
+        const cur = target.players.get(String(ids[i]));
+        if (cur) {
+          cur.data = JSON.parse(String(datas[i]));
+        }
+      }
+      return { rowCount: ids.length, rows: [] };
     }
 
     throw new Error(`Unhandled SQL in fake PG: ${sql}`);
@@ -689,6 +735,119 @@ describe("PostgreSQL transactional lineup, dict, session & fallback safeguards",
       else process.env.ALLOW_DB_JSON_FALLBACK = prevFallback;
       if (prevUrl === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = prevUrl;
+    }
+  });
+
+  it("POST /api/admin/database/cleanup-player-templates supports dry-run, transactional apply with backup & in-memory refresh, and rollback on failure", async () => {
+    const { app, db, srv } = makeTestHarness();
+    const fakePg = createTransactionalFakePg();
+    srv.pool = fakePg.pool;
+    srv.pgActive = true;
+    srv.pgRequired = true;
+
+    const pBad = {
+      id: "pb1",
+      name: "Тестов",
+      teamId: "t1",
+      pos: "ЦП",
+      style: "Диспетчер центра поля с идеальным видением игры и разрезающими передачами",
+      form: "[object Object]",
+      character: "Дисциплинированный командный игрок, мотивирован на победу",
+      news: "Готовится к предстоящему туру в составе «Клуб 1»",
+    };
+    const pStar = {
+      id: "ps1",
+      name: "Уникальный",
+      teamId: "t1",
+      pos: "ЦФ",
+      style: "Уникальное досье игрока. Ориентир — Кевин Де Брюйне. Хорошо открывается в штрафной.",
+      form: "Забил 3 гола в последних 4 матчах.",
+    };
+    const pLong = {
+      id: "pl1",
+      name: "Длинный",
+      teamId: "t1",
+      pos: "ЦЗ",
+      style: "А".repeat(500),
+      form: "Нормальная форма",
+    };
+    db.players = [structuredClone(pBad), structuredClone(pStar), structuredClone(pLong)];
+    fakePg.tables.teams.set("t1", { id: "t1", name: "Клуб 1", comp: "rpl" });
+    fakePg.tables.players.set("pb1", { id: "pb1", pos: 0, data: structuredClone(pBad) });
+    fakePg.tables.players.set("ps1", { id: "ps1", pos: 1, data: structuredClone(pStar) });
+    fakePg.tables.players.set("pl1", { id: "pl1", pos: 2, data: structuredClone(pLong) });
+    srv.lastSynced.set("players", new Map([
+      ["pb1", { pos: 0, json: JSON.stringify(pBad), h: "old0" }],
+      ["ps1", { pos: 1, json: JSON.stringify(pStar), h: "old1" }],
+      ["pl1", { pos: 2, json: JSON.stringify(pLong), h: "old2" }],
+    ]));
+
+    const { server, base } = await startServer(app);
+    try {
+      // 1. DRY-RUN leaves DB and memory untouched
+      const dryRes = await fetch(`${base}/api/admin/database/cleanup-player-templates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: false, trimLong: true }),
+      });
+      assert.equal(dryRes.status, 200);
+      const dryBody: any = await dryRes.json();
+      assert.equal(dryBody.ok, 1);
+      assert.equal(dryBody.applied, false);
+      assert.equal(dryBody.updateCount, 3);
+      assert.equal(dryBody.reasonCounts["style:template"], 1);
+      assert.equal(dryBody.reasonCounts["form:broken_object"], 1);
+      assert.equal(dryBody.reasonCounts["style:star_comparison"], 1);
+      assert.equal(dryBody.reasonCounts["style:trim"], 1);
+      assert.equal(fakePg.tables.players.get("pb1").data.form, "[object Object]");
+      assert.equal(db.players[0].form, "[object Object]");
+
+      // 2. Failing COMMIT rolls back and leaves DB & memory untouched
+      fakePg.setFailOn(/COMMIT/);
+      const failRes = await fetch(`${base}/api/admin/database/cleanup-player-templates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: true, trimLong: true }),
+      });
+      assert.equal(failRes.status, 503);
+      assert.equal(fakePg.events.includes("ROLLBACK"), true);
+      assert.equal(fakePg.tables.players.get("pb1").data.form, "[object Object]");
+      assert.equal(db.players[0].form, "[object Object]");
+
+      // 3. APPLY creates backup table, commits, refreshes in-memory players & lastSynced
+      fakePg.setFailOn(null);
+      const applyRes = await fetch(`${base}/api/admin/database/cleanup-player-templates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: true, trimLong: true }),
+      });
+      assert.equal(applyRes.status, 200);
+      const applyBody: any = await applyRes.json();
+      assert.equal(applyBody.ok, 1);
+      assert.equal(applyBody.applied, true);
+      assert.match(applyBody.backupTable, /^players_backup_tpl_\d{14}$/);
+      assert.match(applyBody.rollbackSql, new RegExp(applyBody.backupTable));
+      assert.equal(fakePg.tables[applyBody.backupTable].get("pb1").data.form, "[object Object]");
+      assert.notEqual(fakePg.tables.players.get("pb1").data.form, "[object Object]");
+      assert.equal(fakePg.tables.players.get("pb1").data.news, "");
+      assert.equal(db.players[0].form, fakePg.tables.players.get("pb1").data.form);
+      assert.equal(db.players[1].style.includes("Де Брюйне"), false);
+      assert.ok(db.players[2].style.length <= 361);
+      assert.equal(srv.lastSynced.get("players").get("pb1").pos, 0);
+      assert.notEqual(srv.lastSynced.get("players").get("pb1").h, "old0");
+      assert.equal(fakePg.stats().activeClients, 0);
+
+      // 4. pgRequired && !pgActive returns 503
+      srv.pgActive = false;
+      const downRes = await fetch(`${base}/api/admin/database/cleanup-player-templates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: false }),
+      });
+      assert.equal(downRes.status, 503);
+    } finally {
+      server.closeAllConnections?.();
+      server.close();
     }
   });
 });

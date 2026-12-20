@@ -612,6 +612,29 @@ export async function renderAdminAiSystemSettingsTab(rt: AdminTabRuntime): Promi
       ${s.hasDatabaseUrl ? `<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-top:6px;font-size:12px"><input type="checkbox" id="s_clear_database_url" style="width:auto"> Очистить URL базы данных (перейти на локальный data/db.json)</label>` : ''}
       ${s.pgError && !s.pgActive ? `<div style="background:#fef2f2;border:1px solid #fca5a5;color:#991b1b;padding:8px 10px;border-radius:8px;margin-top:6px;font-size:12px"><b>Ошибка PostgreSQL:</b> ${__cliCtx.e(s.pgError)}</div>` : ''}
       <div class="small muted" style="margin-top:4px">Хранится в <code>secrets.json</code> (ключ <code>databaseUrl</code>, также поддерживаются <code>url</code>, <code>pgUrl</code>, <code>postgresUrl</code>). Подключается сразу после сохранения без перезапуска.</div>
+      <div style="margin-top:12px;padding-top:12px;border-top:1px solid #e5e7eb">
+        <div class="row sp" style="flex-wrap:wrap;gap:8px;align-items:center">
+          <div>
+            <b style="font-size:13px">🧹 Очистка шаблонных описаний игроков</b>
+            <div class="small muted">Заменяет хвалебные шаблоны, <code>[object Object]</code> и сравнения со звёздами мира на честные профили. В PostgreSQL автоматически создаёт бэкап-таблицу и сразу обновляет кэш в памяти без перезапуска.</div>
+          </div>
+        </div>
+        <div style="margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;margin:0"><input type="checkbox" id="pg_cleanup_trim_long" checked style="width:auto"> Подрезать сверхдлинные досье (<code>--trim-long</code>: style &gt; 360, form &gt; 240, stats2y &gt; 300, news &gt; 260)</label>
+        </div>
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn alt sm" id="pg_cleanup_dry_btn">🔍 Проверить (DRY-RUN)</button>
+          <button type="button" class="btn sm" id="pg_cleanup_apply_btn">🧹 Применить с бэкапом</button>
+        </div>
+        <div id="pg_cleanup_confirm_box" hidden style="margin-top:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;padding:10px 12px;border-radius:8px;font-size:12px">
+          <b>Подтвердите обновление описаний игроков:</b> перед записью в PostgreSQL будет создана отдельная бэкап-таблица только для изменяемых строк, вся замена пройдёт в одной транзакции.
+          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn sm" id="pg_cleanup_confirm_yes">✅ Подтвердить и применить</button>
+            <button type="button" class="btn alt sm" id="pg_cleanup_confirm_no">Отмена</button>
+          </div>
+        </div>
+        <div id="pg_cleanup_result_box" hidden style="margin-top:10px"></div>
+      </div>
     </div>
     <div class="panel"><h3>Нейросеть и Cloudflare Worker</h3><p class="muted small">Цепочка резерва: Gemini (<code>${__cliCtx.e(mo.gemini || 'gemini-4-hydrogen')}</code>, после 3 ошибок всех ключей) → Mistral AI (<code>${__cliCtx.e(mo.mistral || 'ministral-14b-latest')}</code>, после 3 ошибок → <code>${__cliCtx.e(mo.mistralFallback || 'ministral-8b-latest')}</code>) → OpenRouter (<code>${__cliCtx.e(mo.openrouter || 'openrouter/free')}</code>). Подробнее во вкладке «🧠 ИИ».</p>
     ${[['gemini', 'Google Gemini (AI Studio)', 'gemini-4-hydrogen'], ['mistral', 'Mistral AI', 'ministral-14b-latest'], ['openrouter', 'OpenRouter', 'openrouter/free']].map(([n, t, d]: any) => `<div class="row" style="margin-top:8px;align-items:flex-start"><div style="flex:1;min-width:230px">${n === 'gemini' ? `<label>${t} ${k.geminiCount ? '<span class="tag">активных ключей: ' + k.geminiCount + (k.geminiFileCount || k.geminiEnvCount ? ` (secrets.json: ${k.geminiFileCount || 0}, env: ${k.geminiEnvCount || 0})` : '') + (k.geminiCooling ? ' (на паузе: ' + k.geminiCooling + ')' : '') + '</span>' : '<span class="tag" style="background:#fef2f2;color:#991b1b;border-color:#fca5a5">ключей нет</span>'}</label><textarea id="k_gemini" rows="5" style="font:13px/1.4 ui-monospace,Consolas,monospace" autocomplete="off" placeholder="${k.geminiCount ? 'Сейчас: ' + (k.geminiTails || []).join(', ') + '. Вставьте любые ключи (по одному в строке, без ограничений — хоть 50 штук). Пусто — не менять.' : 'Вставьте ключи Gemini, по одному в строке (неограниченно: 10, 20, 50+ штук). Будет работать балансировка Round-Robin.'}"></textarea><div class="muted small" style="margin-top:3px">✨ Поддерживается любое количество ключей Gemini (до 50+). Все ключи используют одну выбранную модель по кругу (Round-Robin).</div>` : `<label>${t} ${k[n + 'Count'] ? '<span class="tag">активных ключей: ' + k[n + 'Count'] + '</span>' : (k[n] ? '<span class="tag">ключ есть</span>' : '')}</label><textarea id="k_${n}" rows="3" style="font:13px/1.4 ui-monospace,Consolas,monospace" autocomplete="off" placeholder="${k[n + 'Count'] ? 'Сейчас: ' + (k[n + 'Tails'] || []).join(', ') + '. Вставьте ключи по одному в строке (пусто — не менять).' : 'Вставьте один или несколько ключей, по одному в строке'}"></textarea><div class="muted small" style="margin-top:3px">Можно добавить несколько ключей (по одному в строке или через запятую).</div>`}</div><div style="flex:1;min-width:200px"><label>${n === 'mistral' ? 'Основная модель Mistral' : 'Модель'}</label><input id="m_${n}" value="${__cliCtx.e(mo[n] || '')}" placeholder="${d}">${n === 'mistral' ? `<label style="margin-top:8px">Запасная модель (после 3 ошибок)</label><input id="m_mistralFallback" value="${__cliCtx.e(mo.mistralFallback || 'ministral-8b-latest')}" placeholder="ministral-8b-latest">` : ''}</div></div>`).join('')}
@@ -894,6 +917,66 @@ export async function renderAdminAiSystemSettingsTab(rt: AdminTabRuntime): Promi
         }
       };
     }
+
+    const pgCleanupDryBtn = __cliCtx.$('#pg_cleanup_dry_btn');
+    const pgCleanupApplyBtn = __cliCtx.$('#pg_cleanup_apply_btn');
+    const pgCleanupTrimChk = __cliCtx.$('#pg_cleanup_trim_long');
+    const pgCleanupConfirmBox = __cliCtx.$('#pg_cleanup_confirm_box');
+    const pgCleanupConfirmYes = __cliCtx.$('#pg_cleanup_confirm_yes');
+    const pgCleanupConfirmNo = __cliCtx.$('#pg_cleanup_confirm_no');
+    const pgCleanupResBox = __cliCtx.$('#pg_cleanup_result_box');
+
+    const renderCleanupResult = (r: any) => {
+      if (!pgCleanupResBox) return;
+      const e = __cliCtx.e;
+      const reasonEntries = Object.entries(r.reasonCounts || {});
+      const compEntries = Object.entries(r.byComp || {});
+      const samples = Array.isArray(r.samples) ? r.samples : [];
+      const bg = r.applied ? '#f0fdf4' : '#f8fafc';
+      const bd = r.applied ? '#86efac' : '#cbd5e1';
+      pgCleanupResBox.hidden = false;
+      pgCleanupResBox.innerHTML = `<div style="background:${bg};border:1px solid ${bd};border-radius:8px;padding:10px 12px;font-size:12px;line-height:1.45">
+        <div style="font-weight:700;margin-bottom:4px">${r.applied ? '✅ Готово: описания обновлены и кэш в памяти перечитан' : '🔍 Предпросмотр (DRY-RUN) — база не изменена'}</div>
+        <div>Хранилище: <b>${r.storage === 'postgresql' ? 'PostgreSQL' : 'Локальный data/db.json'}</b> · Всего игроков: <b>${e(r.totalPlayers)}</b> · ${r.applied ? 'Обновлено' : 'Будет обновлено'}: <b>${e(r.updateCount)}</b> · <code>--trim-long</code>: <b>${r.trimLong ? 'ВКЛ' : 'ВЫКЛ'}</b></div>
+        ${r.backupTable ? `<div style="margin-top:6px">Бэкап-таблица: <code>${e(r.backupTable)}</code><br/>Откат: <code style="user-select:all">${e(r.rollbackSql || '')}</code></div>` : ''}
+        ${reasonEntries.length ? `<div style="margin-top:6px"><b>По типам правок:</b> ${reasonEntries.map(([k, v]) => `<span class="tag">${e(k)}: ${e(v)}</span>`).join(' ')}</div>` : '<div class="muted" style="margin-top:4px">Шаблонных или подлежащих очистке описаний не найдено.</div>'}
+        ${compEntries.length ? `<div style="margin-top:4px"><b>По лигам:</b> ${compEntries.map(([k, v]) => `${e(k)}: <b>${e(v)}</b>`).join(' · ')}</div>` : ''}
+        ${samples.length ? `<details style="margin-top:8px"><summary style="cursor:pointer;font-weight:600">Примеры (до → после), ${samples.length} шт.</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:6px">${samples.map((it: any) => `<div style="background:#fff;border:1px solid #e5e7eb;border-radius:6px;padding:6px 8px">
+          <div><b>${e(it.name)}</b> (${e(it.team)}, ${e(it.comp)}) <span class="muted">[${e((it.changes || []).join(', '))}]</span></div>
+          ${it.styleBefore !== null ? `<div style="margin-top:2px"><span class="muted">style ДО:</span> ${e(it.styleBefore)}<br/><span style="color:#166534">style ПОСЛЕ:</span> ${e(it.styleAfter)}</div>` : ''}
+          ${it.formBefore !== null ? `<div style="margin-top:2px"><span class="muted">form ДО:</span> ${e(it.formBefore)}<br/><span style="color:#166534">form ПОСЛЕ:</span> ${e(it.formAfter)}</div>` : ''}
+        </div>`).join('')}</div></details>` : ''}
+      </div>`;
+    };
+
+    const runCleanupRequest = async (apply: boolean) => {
+      const trimLong = Boolean(pgCleanupTrimChk?.checked);
+      if (pgCleanupDryBtn) pgCleanupDryBtn.disabled = true;
+      if (pgCleanupApplyBtn) pgCleanupApplyBtn.disabled = true;
+      if (pgCleanupConfirmYes) pgCleanupConfirmYes.disabled = true;
+      if (pgCleanupConfirmBox) pgCleanupConfirmBox.hidden = true;
+      try {
+        const r = await __cliCtx.act(() => __cliCtx.api('/admin/database/cleanup-player-templates', { apply, trimLong }));
+        if (r) {
+          renderCleanupResult(r);
+          if (r.applied) __cliCtx.toast(`Обновлено игроков: ${r.updateCount}` + (r.backupTable ? ` · бэкап: ${r.backupTable}` : ''));
+          else __cliCtx.toast(`DRY-RUN: найдено ${r.updateCount} из ${r.totalPlayers} игроков`);
+        }
+      } finally {
+        if (pgCleanupDryBtn) pgCleanupDryBtn.disabled = false;
+        if (pgCleanupApplyBtn) pgCleanupApplyBtn.disabled = false;
+        if (pgCleanupConfirmYes) pgCleanupConfirmYes.disabled = false;
+      }
+    };
+
+    if (pgCleanupDryBtn) pgCleanupDryBtn.onclick = () => runCleanupRequest(false);
+    if (pgCleanupApplyBtn) pgCleanupApplyBtn.onclick = () => {
+      if (pgCleanupConfirmBox) pgCleanupConfirmBox.hidden = false;
+    };
+    if (pgCleanupConfirmNo) pgCleanupConfirmNo.onclick = () => {
+      if (pgCleanupConfirmBox) pgCleanupConfirmBox.hidden = true;
+    };
+    if (pgCleanupConfirmYes) pgCleanupConfirmYes.onclick = () => runCleanupRequest(true);
 
     const tdefChk = __cliCtx.$('#tdef');
     const tdefBox = __cliCtx.$('#tdef_comps_box');

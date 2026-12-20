@@ -784,17 +784,19 @@ describe("PostgreSQL transactional lineup, dict, session & fallback safeguards",
 
     const { server, base } = await startServer(app);
     try {
-      // 1. DRY-RUN leaves DB and memory untouched
+      // 1. DRY-RUN with full preview items leaves DB and memory untouched
       const dryRes = await fetch(`${base}/api/admin/database/cleanup-player-templates`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apply: false, trimLong: true }),
+        body: JSON.stringify({ apply: false, trimLong: true, includeItems: true }),
       });
       assert.equal(dryRes.status, 200);
       const dryBody: any = await dryRes.json();
       assert.equal(dryBody.ok, 1);
       assert.equal(dryBody.applied, false);
       assert.equal(dryBody.updateCount, 3);
+      assert.equal(dryBody.items.length, 3);
+      assert.ok(dryBody.items.find((x: any) => x.id === "pl1")?.diffs.some((d: any) => d.field === "style" && d.beforeLen === 500));
       assert.equal(dryBody.reasonCounts["style:template"], 1);
       assert.equal(dryBody.reasonCounts["form:broken_object"], 1);
       assert.equal(dryBody.reasonCounts["style:star_comparison"], 1);
@@ -802,37 +804,59 @@ describe("PostgreSQL transactional lineup, dict, session & fallback safeguards",
       assert.equal(fakePg.tables.players.get("pb1").data.form, "[object Object]");
       assert.equal(db.players[0].form, "[object Object]");
 
+      // 1b. Category filter (reasons) returns only matching players
+      const reasonRes = await fetch(`${base}/api/admin/database/cleanup-player-templates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: false, trimLong: false, reasons: ["form:broken_object"], includeItems: true }),
+      });
+      assert.equal(reasonRes.status, 200);
+      const reasonBody: any = await reasonRes.json();
+      assert.equal(reasonBody.updateCount, 1);
+      assert.equal(reasonBody.items[0].id, "pb1");
+      assert.deepEqual(reasonBody.items[0].changes, ["form:broken_object"]);
+
+      // 1c. Empty selectedIds on apply is rejected with 400 (no blind apply)
+      const emptySelRes = await fetch(`${base}/api/admin/database/cleanup-player-templates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apply: true, selectedIds: [] }),
+      });
+      assert.equal(emptySelRes.status, 400);
+
       // 2. Failing COMMIT rolls back and leaves DB & memory untouched
       fakePg.setFailOn(/COMMIT/);
       const failRes = await fetch(`${base}/api/admin/database/cleanup-player-templates`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apply: true, trimLong: true }),
+        body: JSON.stringify({ apply: true, trimLong: true, selectedIds: ["pb1", "ps1", "pl1"] }),
       });
       assert.equal(failRes.status, 503);
       assert.equal(fakePg.events.includes("ROLLBACK"), true);
       assert.equal(fakePg.tables.players.get("pb1").data.form, "[object Object]");
       assert.equal(db.players[0].form, "[object Object]");
 
-      // 3. APPLY creates backup table, commits, refreshes in-memory players & lastSynced
+      // 3. SELECTIVE APPLY updates ONLY selected pb1 with form:broken_object, leaving ps1/pl1/pb1.style untouched
       fakePg.setFailOn(null);
       const applyRes = await fetch(`${base}/api/admin/database/cleanup-player-templates`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apply: true, trimLong: true }),
+        body: JSON.stringify({ apply: true, trimLong: false, reasons: ["form:broken_object"], selectedIds: ["pb1"] }),
       });
       assert.equal(applyRes.status, 200);
       const applyBody: any = await applyRes.json();
       assert.equal(applyBody.ok, 1);
       assert.equal(applyBody.applied, true);
+      assert.equal(applyBody.updateCount, 1);
+      assert.deepEqual(applyBody.appliedIds, ["pb1"]);
       assert.match(applyBody.backupTable, /^players_backup_tpl_\d{14}$/);
       assert.match(applyBody.rollbackSql, new RegExp(applyBody.backupTable));
+      assert.equal(fakePg.tables[applyBody.backupTable].size, 1);
       assert.equal(fakePg.tables[applyBody.backupTable].get("pb1").data.form, "[object Object]");
       assert.notEqual(fakePg.tables.players.get("pb1").data.form, "[object Object]");
-      assert.equal(fakePg.tables.players.get("pb1").data.news, "");
-      assert.equal(db.players[0].form, fakePg.tables.players.get("pb1").data.form);
-      assert.equal(db.players[1].style.includes("Де Брюйне"), false);
-      assert.ok(db.players[2].style.length <= 361);
+      assert.equal(fakePg.tables.players.get("pb1").data.style, pBad.style, "Unselected reason must stay untouched");
+      assert.equal(db.players[1].style.includes("Де Брюйне"), true, "Unselected player must stay untouched");
+      assert.equal(db.players[2].style.length, 500, "Unselected player must stay untouched");
       assert.equal(srv.lastSynced.get("players").get("pb1").pos, 0);
       assert.notEqual(srv.lastSynced.get("players").get("pb1").h, "old0");
       assert.equal(fakePg.stats().activeClients, 0);

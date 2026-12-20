@@ -2,7 +2,7 @@
 // Auth, secrets, PostgreSQL/file database & sync
 // Extracted from server.ts (69 top-level declarations, 6 routes).
 import type { Express } from "express";
-import { buildCleanupBackupTableName, buildCleanupPlan } from "./scripts/cleanup_player_templates_core.mjs";
+import { ALLOWED_CLEANUP_REASONS, buildCleanupBackupTableName, buildCleanupPlan } from "./scripts/cleanup_player_templates_core.mjs";
 
 export function registerAuthDbModule(app: Express, __srvCtx: any) {
   Object.defineProperties(__srvCtx, {
@@ -1682,6 +1682,16 @@ __srvCtx.app.post("/api/admin/database/reconnect", __srvCtx.admin, async (req, r
 __srvCtx.app.post("/api/admin/database/cleanup-player-templates", __srvCtx.admin, async (req, res) => {
   const apply = Boolean(req.body?.apply);
   const trimLong = Boolean(req.body?.trimLong);
+  const includeItems = req.body?.includeItems !== false;
+  const rawReasons = Array.isArray(req.body?.reasons) ? req.body.reasons : null;
+  const reasons = rawReasons ? rawReasons.map((x: any) => String(x || "")).filter((x: string) => ALLOWED_CLEANUP_REASONS.has(x)) : null;
+  const hasSelectedIds = Array.isArray(req.body?.selectedIds);
+  const selectedSet = hasSelectedIds
+    ? new Set<string>(req.body.selectedIds.map((x: any) => String(x || "").trim()).filter(Boolean))
+    : null;
+  if (apply && hasSelectedIds && selectedSet!.size === 0) {
+    return __srvCtx.fail(res, "Выберите хотя бы одного игрока для очистки.", 400);
+  }
   if (pgRequired && !pgActive) {
     return __srvCtx.fail(res, "База данных PostgreSQL временно недоступна — очистка описаний не выполнена.", 503);
   }
@@ -1699,8 +1709,9 @@ __srvCtx.app.post("/api/admin/database/cleanup-player-templates", __srvCtx.admin
       __srvCtx.stabilityCtrl?.recordDatabaseError("PostgreSQL cleanup-player-templates(select)", e);
       return __srvCtx.fail(res, "Не удалось прочитать игроков из PostgreSQL: " + (e?.message || e), 503);
     }
-    const plan = buildCleanupPlan(qRes.rows, { trimLong });
-    if (!apply || !plan.updateCount) {
+    const plan = buildCleanupPlan(qRes.rows, { trimLong, reasons, includeItems: !apply && includeItems });
+    const targetUpdates = selectedSet ? plan.toUpdate.filter((x: any) => selectedSet.has(String(x.id))) : plan.toUpdate;
+    if (!apply || !targetUpdates.length) {
       return res.json({
         ok: 1,
         mode: apply ? "apply" : "dry-run",
@@ -1708,10 +1719,12 @@ __srvCtx.app.post("/api/admin/database/cleanup-player-templates", __srvCtx.admin
         trimLong,
         storage: "postgresql",
         totalPlayers: plan.totalPlayers,
-        updateCount: plan.updateCount,
+        updateCount: apply ? targetUpdates.length : plan.updateCount,
         reasonCounts: plan.reasonCounts,
         byComp: plan.byComp,
         samples: plan.samples,
+        items: plan.items || [],
+        itemsTruncated: Boolean(plan.itemsTruncated),
         backupTable: null,
         rollbackSql: ""
       });
@@ -1725,14 +1738,14 @@ __srvCtx.app.post("/api/admin/database/cleanup-player-templates", __srvCtx.admin
     try {
       await c.query("BEGIN");
       await c.query(`CREATE TABLE ${backupTable} (id text PRIMARY KEY, pos integer NOT NULL, data jsonb NOT NULL)`);
-      const ids = plan.toUpdate.map((x: any) => x.id);
+      const ids = targetUpdates.map((x: any) => x.id);
       await c.query(
         `INSERT INTO ${backupTable} (id, pos, data) SELECT id, pos, data FROM players WHERE id = ANY($1::text[])`,
         [ids]
       );
       const CHUNK = 250;
-      for (let i = 0; i < plan.toUpdate.length; i += CHUNK) {
-        const part = plan.toUpdate.slice(i, i + CHUNK);
+      for (let i = 0; i < targetUpdates.length; i += CHUNK) {
+        const part = targetUpdates.slice(i, i + CHUNK);
         const pIds = part.map((x: any) => x.id);
         const pData = part.map((x: any) => JSON.stringify(x.next));
         await c.query(
@@ -1758,7 +1771,7 @@ __srvCtx.app.post("/api/admin/database/cleanup-player-templates", __srvCtx.admin
       c.release();
     }
     const updatedMap = new Map<string, any>();
-    for (const item of plan.toUpdate) updatedMap.set(item.id, item);
+    for (const item of targetUpdates) updatedMap.set(item.id, item);
     if (Array.isArray(__srvCtx.db?.players)) {
       for (let i = 0; i < __srvCtx.db.players.length; i++) {
         const p = __srvCtx.db.players[i];
@@ -1768,7 +1781,7 @@ __srvCtx.app.post("/api/admin/database/cleanup-player-templates", __srvCtx.admin
     }
     const prevPlayersSync = lastSynced.get("players");
     if (prevPlayersSync) {
-      for (const item of plan.toUpdate) {
+      for (const item of targetUpdates) {
         const pos = Number.isInteger(item.pos) ? item.pos : (prevPlayersSync.get(item.id)?.pos ?? 0);
         const json = jstr(item.next);
         prevPlayersSync.set(item.id, { pos, json, h: md5(pos + "|" + json) });
@@ -1776,16 +1789,23 @@ __srvCtx.app.post("/api/admin/database/cleanup-player-templates", __srvCtx.admin
     }
     if (__srvCtx.db) __srvCtx.db._savedAt = Math.max(Number(__srvCtx.db._savedAt) || 0, savedAt);
     if (typeof __srvCtx.invalidateAgg === "function") __srvCtx.invalidateAgg();
+    const appliedReasonCounts: Record<string, number> = {};
+    const appliedByComp: Record<string, number> = {};
+    for (const item of targetUpdates) {
+      appliedByComp[item.comp] = (appliedByComp[item.comp] || 0) + 1;
+      for (const ch of item.changes) appliedReasonCounts[ch] = (appliedReasonCounts[ch] || 0) + 1;
+    }
     return res.json({
       ok: 1,
       mode: "apply",
       applied: true,
+      appliedIds: targetUpdates.map((x: any) => x.id),
       trimLong,
       storage: "postgresql",
       totalPlayers: plan.totalPlayers,
-      updateCount: plan.updateCount,
-      reasonCounts: plan.reasonCounts,
-      byComp: plan.byComp,
+      updateCount: targetUpdates.length,
+      reasonCounts: appliedReasonCounts,
+      byComp: appliedByComp,
       samples: plan.samples,
       backupTable,
       rollbackSql: `UPDATE players p SET data = b.data FROM ${backupTable} b WHERE p.id = b.id;`
@@ -1803,10 +1823,11 @@ __srvCtx.app.post("/api/admin/database/cleanup-player-templates", __srvCtx.admin
       team_name: t?.name || "Без клуба"
     };
   });
-  const plan = buildCleanupPlan(rows, { trimLong });
-  if (apply && plan.updateCount > 0) {
+  const plan = buildCleanupPlan(rows, { trimLong, reasons, includeItems: !apply && includeItems });
+  const targetUpdates = selectedSet ? plan.toUpdate.filter((x: any) => selectedSet.has(String(x.id))) : plan.toUpdate;
+  if (apply && targetUpdates.length > 0) {
     const updatedMap = new Map<string, any>();
-    for (const item of plan.toUpdate) updatedMap.set(item.id, item.next);
+    for (const item of targetUpdates) updatedMap.set(item.id, item.next);
     __srvCtx.db.players = (__srvCtx.db.players || []).map((p: any) => (p?.id && updatedMap.has(p.id) ? updatedMap.get(p.id) : p));
     __srvCtx.saveNow(true);
     if (typeof __srvCtx.invalidateAgg === "function") __srvCtx.invalidateAgg();
@@ -1814,14 +1835,17 @@ __srvCtx.app.post("/api/admin/database/cleanup-player-templates", __srvCtx.admin
   return res.json({
     ok: 1,
     mode: apply ? "apply" : "dry-run",
-    applied: Boolean(apply && plan.updateCount > 0),
+    applied: Boolean(apply && targetUpdates.length > 0),
+    appliedIds: apply ? targetUpdates.map((x: any) => x.id) : [],
     trimLong,
     storage: "local",
     totalPlayers: plan.totalPlayers,
-    updateCount: plan.updateCount,
+    updateCount: apply ? targetUpdates.length : plan.updateCount,
     reasonCounts: plan.reasonCounts,
     byComp: plan.byComp,
     samples: plan.samples,
+    items: plan.items || [],
+    itemsTruncated: Boolean(plan.itemsTruncated),
     backupTable: null,
     rollbackSql: ""
   });

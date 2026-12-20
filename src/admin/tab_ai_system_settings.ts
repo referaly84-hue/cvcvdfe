@@ -615,25 +615,33 @@ export async function renderAdminAiSystemSettingsTab(rt: AdminTabRuntime): Promi
       <div style="margin-top:12px;padding-top:12px;border-top:1px solid #e5e7eb">
         <div class="row sp" style="flex-wrap:wrap;gap:8px;align-items:center">
           <div>
-            <b style="font-size:13px">🧹 Очистка шаблонных описаний игроков</b>
-            <div class="small muted">Заменяет хвалебные шаблоны, <code>[object Object]</code> и сравнения со звёздами мира на честные профили. В PostgreSQL автоматически создаёт бэкап-таблицу и сразу обновляет кэш в памяти без перезапуска.</div>
+            <b style="font-size:13px">🧹 Просмотр и выборочная очистка шаблонных описаний игроков</b>
+            <div class="small muted">Сначала загрузите список изменений, отфильтруйте по лиге/типу/имени, снимите галочки с тех, кого не нужно трогать, и примените только к выбранным. В PostgreSQL создаётся бэкап-таблица и кэш в памяти обновляется сразу.</div>
           </div>
         </div>
-        <div style="margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;margin:0"><input type="checkbox" id="pg_cleanup_trim_long" checked style="width:auto"> Подрезать сверхдлинные досье (<code>--trim-long</code>: style &gt; 360, form &gt; 240, stats2y &gt; 300, news &gt; 260)</label>
+        <div style="margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px">
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-cleanup-reason" value="style:template" checked style="width:auto"> Шаблонный <code>style</code></label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-cleanup-reason" value="style:star_comparison" checked style="width:auto"> Сравнения со звёздами мира</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-cleanup-reason" value="form:broken_object" checked style="width:auto"> Битый <code>form</code> (<code>[object Object]</code>)</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-cleanup-reason" value="form:template" checked style="width:auto"> Шаблонный <code>form</code></label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-cleanup-reason" value="form:national_template" checked style="width:auto"> Шаблонный <code>form</code> (сборные)</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-cleanup-reason" value="character:template" checked style="width:auto"> Шаблонный <code>character</code></label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" class="pg-cleanup-reason" value="news:template" checked style="width:auto"> Шумовой <code>news</code></label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0"><input type="checkbox" id="pg_cleanup_trim_long" checked style="width:auto"> Подрезать длинные досье (<code>--trim-long</code>)</label>
         </div>
         <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <button type="button" class="btn alt sm" id="pg_cleanup_dry_btn">🔍 Проверить (DRY-RUN)</button>
-          <button type="button" class="btn sm" id="pg_cleanup_apply_btn">🧹 Применить с бэкапом</button>
+          <button type="button" class="btn alt sm" id="pg_cleanup_dry_btn">🔍 Загрузить предпросмотр</button>
+          <button type="button" class="btn sm" id="pg_cleanup_apply_btn" disabled>🧹 Применить к выбранным (0)</button>
         </div>
         <div id="pg_cleanup_confirm_box" hidden style="margin-top:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;padding:10px 12px;border-radius:8px;font-size:12px">
-          <b>Подтвердите обновление описаний игроков:</b> перед записью в PostgreSQL будет создана отдельная бэкап-таблица только для изменяемых строк, вся замена пройдёт в одной транзакции.
+          <b id="pg_cleanup_confirm_title">Подтвердите выборочную очистку описаний:</b> перед записью в PostgreSQL будет создана отдельная бэкап-таблица только для выбранных строк, вся замена пройдёт в одной транзакции.
           <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
             <button type="button" class="btn sm" id="pg_cleanup_confirm_yes">✅ Подтвердить и применить</button>
             <button type="button" class="btn alt sm" id="pg_cleanup_confirm_no">Отмена</button>
           </div>
         </div>
         <div id="pg_cleanup_result_box" hidden style="margin-top:10px"></div>
+        <div id="pg_cleanup_browser_box" hidden style="margin-top:10px"></div>
       </div>
     </div>
     <div class="panel"><h3>Нейросеть и Cloudflare Worker</h3><p class="muted small">Цепочка резерва: Gemini (<code>${__cliCtx.e(mo.gemini || 'gemini-4-hydrogen')}</code>, после 3 ошибок всех ключей) → Mistral AI (<code>${__cliCtx.e(mo.mistral || 'ministral-14b-latest')}</code>, после 3 ошибок → <code>${__cliCtx.e(mo.mistralFallback || 'ministral-8b-latest')}</code>) → OpenRouter (<code>${__cliCtx.e(mo.openrouter || 'openrouter/free')}</code>). Подробнее во вкладке «🧠 ИИ».</p>
@@ -922,55 +930,229 @@ export async function renderAdminAiSystemSettingsTab(rt: AdminTabRuntime): Promi
     const pgCleanupApplyBtn = __cliCtx.$('#pg_cleanup_apply_btn');
     const pgCleanupTrimChk = __cliCtx.$('#pg_cleanup_trim_long');
     const pgCleanupConfirmBox = __cliCtx.$('#pg_cleanup_confirm_box');
+    const pgCleanupConfirmTitle = __cliCtx.$('#pg_cleanup_confirm_title');
     const pgCleanupConfirmYes = __cliCtx.$('#pg_cleanup_confirm_yes');
     const pgCleanupConfirmNo = __cliCtx.$('#pg_cleanup_confirm_no');
     const pgCleanupResBox = __cliCtx.$('#pg_cleanup_result_box');
+    const pgCleanupBrowserBox = __cliCtx.$('#pg_cleanup_browser_box');
+
+    let cleanupItems: any[] = [];
+    const cleanupSelectedIds = new Set<string>();
+    let cleanupSearch = '';
+    let cleanupCompFilter = 'all';
+    let cleanupReasonFilter = 'all';
+    let cleanupPageLimit = 50;
+
+    const getSelectedCleanupReasons = (): string[] => {
+      const reasons: string[] = [];
+      ab.querySelectorAll('.pg-cleanup-reason').forEach((el: any) => {
+        if (el?.checked && el.value) reasons.push(String(el.value));
+      });
+      if (pgCleanupTrimChk?.checked) {
+        reasons.push('style:trim', 'form:trim', 'stats2y:trim', 'news:trim');
+      }
+      return reasons;
+    };
+
+    const getFilteredCleanupItems = () => {
+      const q = cleanupSearch.trim().toLowerCase();
+      return cleanupItems.filter((it) => {
+        if (cleanupCompFilter !== 'all' && it.comp !== cleanupCompFilter) return false;
+        if (cleanupReasonFilter !== 'all' && !(it.changes || []).includes(cleanupReasonFilter)) return false;
+        if (q) {
+          const hay = `${it.name || ''} ${it.team || ''} ${it.pos || ''} ${it.comp || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    };
+
+    const syncCleanupApplyLabel = () => {
+      const count = cleanupSelectedIds.size;
+      if (pgCleanupApplyBtn) {
+        pgCleanupApplyBtn.textContent = `🧹 Применить к выбранным (${count})`;
+        pgCleanupApplyBtn.disabled = count === 0;
+      }
+      if (pgCleanupConfirmTitle) {
+        pgCleanupConfirmTitle.textContent = `Подтвердите выборочную очистку для ${count} игроков:`;
+      }
+      const selCountEl = pgCleanupBrowserBox?.querySelector('#pg_cln_sel_count');
+      if (selCountEl) selCountEl.textContent = String(count);
+    };
 
     const renderCleanupResult = (r: any) => {
       if (!pgCleanupResBox) return;
       const e = __cliCtx.e;
       const reasonEntries = Object.entries(r.reasonCounts || {});
       const compEntries = Object.entries(r.byComp || {});
-      const samples = Array.isArray(r.samples) ? r.samples : [];
       const bg = r.applied ? '#f0fdf4' : '#f8fafc';
       const bd = r.applied ? '#86efac' : '#cbd5e1';
       pgCleanupResBox.hidden = false;
       pgCleanupResBox.innerHTML = `<div style="background:${bg};border:1px solid ${bd};border-radius:8px;padding:10px 12px;font-size:12px;line-height:1.45">
-        <div style="font-weight:700;margin-bottom:4px">${r.applied ? '✅ Готово: описания обновлены и кэш в памяти перечитан' : '🔍 Предпросмотр (DRY-RUN) — база не изменена'}</div>
-        <div>Хранилище: <b>${r.storage === 'postgresql' ? 'PostgreSQL' : 'Локальный data/db.json'}</b> · Всего игроков: <b>${e(r.totalPlayers)}</b> · ${r.applied ? 'Обновлено' : 'Будет обновлено'}: <b>${e(r.updateCount)}</b> · <code>--trim-long</code>: <b>${r.trimLong ? 'ВКЛ' : 'ВЫКЛ'}</b></div>
+        <div style="font-weight:700;margin-bottom:4px">${r.applied ? '✅ Готово: выбранные описания обновлены и кэш в памяти перечитан' : '🔍 Предпросмотр загружен — база не изменена'}</div>
+        <div>Хранилище: <b>${r.storage === 'postgresql' ? 'PostgreSQL' : 'Локальный data/db.json'}</b> · Всего игроков: <b>${e(r.totalPlayers)}</b> · ${r.applied ? 'Обновлено' : 'Найдено к очистке'}: <b>${e(r.updateCount)}</b> · <code>--trim-long</code>: <b>${r.trimLong ? 'ВКЛ' : 'ВЫКЛ'}</b></div>
         ${r.backupTable ? `<div style="margin-top:6px">Бэкап-таблица: <code>${e(r.backupTable)}</code><br/>Откат: <code style="user-select:all">${e(r.rollbackSql || '')}</code></div>` : ''}
-        ${reasonEntries.length ? `<div style="margin-top:6px"><b>По типам правок:</b> ${reasonEntries.map(([k, v]) => `<span class="tag">${e(k)}: ${e(v)}</span>`).join(' ')}</div>` : '<div class="muted" style="margin-top:4px">Шаблонных или подлежащих очистке описаний не найдено.</div>'}
+        ${r.itemsTruncated ? `<div style="margin-top:4px;color:#92400e">В таблице показаны первые ${e((r.items || []).length)} строк — сузьте фильтры типов правок для точного выбора.</div>` : ''}
+        ${reasonEntries.length ? `<div style="margin-top:6px"><b>По типам правок:</b> ${reasonEntries.map(([k, v]) => `<span class="tag">${e(k)}: ${e(v)}</span>`).join(' ')}</div>` : '<div class="muted" style="margin-top:4px">По выбранным критериям описаний к очистке не найдено.</div>'}
         ${compEntries.length ? `<div style="margin-top:4px"><b>По лигам:</b> ${compEntries.map(([k, v]) => `${e(k)}: <b>${e(v)}</b>`).join(' · ')}</div>` : ''}
-        ${samples.length ? `<details style="margin-top:8px"><summary style="cursor:pointer;font-weight:600">Примеры (до → после), ${samples.length} шт.</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:6px">${samples.map((it: any) => `<div style="background:#fff;border:1px solid #e5e7eb;border-radius:6px;padding:6px 8px">
-          <div><b>${e(it.name)}</b> (${e(it.team)}, ${e(it.comp)}) <span class="muted">[${e((it.changes || []).join(', '))}]</span></div>
-          ${it.styleBefore !== null ? `<div style="margin-top:2px"><span class="muted">style ДО:</span> ${e(it.styleBefore)}<br/><span style="color:#166534">style ПОСЛЕ:</span> ${e(it.styleAfter)}</div>` : ''}
-          ${it.formBefore !== null ? `<div style="margin-top:2px"><span class="muted">form ДО:</span> ${e(it.formBefore)}<br/><span style="color:#166534">form ПОСЛЕ:</span> ${e(it.formAfter)}</div>` : ''}
-        </div>`).join('')}</div></details>` : ''}
       </div>`;
+    };
+
+    const renderCleanupBrowser = () => {
+      if (!pgCleanupBrowserBox) return;
+      if (!cleanupItems.length) {
+        pgCleanupBrowserBox.hidden = true;
+        pgCleanupBrowserBox.innerHTML = '';
+        syncCleanupApplyLabel();
+        return;
+      }
+      const e = __cliCtx.e;
+      const comps = Array.from(new Set(cleanupItems.map((x) => x.comp))).sort();
+      const reasons = Array.from(new Set(cleanupItems.flatMap((x) => x.changes || []))).sort();
+      const filtered = getFilteredCleanupItems();
+      const visible = filtered.slice(0, cleanupPageLimit);
+      pgCleanupBrowserBox.hidden = false;
+      pgCleanupBrowserBox.innerHTML = `<div style="border:1px solid #cbd5e1;border-radius:8px;padding:10px;background:#fff">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+          <input id="pg_cln_search" type="search" value="${e(cleanupSearch)}" placeholder="Поиск по имени или клубу…" style="flex:1;min-width:180px;margin:0;padding:6px 8px;font-size:12px">
+          <select id="pg_cln_comp" style="width:auto;min-width:140px;margin:0;padding:6px 8px;font-size:12px">
+            <option value="all"${cleanupCompFilter === 'all' ? ' selected' : ''}>Все лиги (${cleanupItems.length})</option>
+            ${comps.map((c) => `<option value="${e(c)}"${cleanupCompFilter === c ? ' selected' : ''}>${e(c)} (${cleanupItems.filter((x) => x.comp === c).length})</option>`).join('')}
+          </select>
+          <select id="pg_cln_reason" style="width:auto;min-width:170px;margin:0;padding:6px 8px;font-size:12px">
+            <option value="all"${cleanupReasonFilter === 'all' ? ' selected' : ''}>Все типы правок</option>
+            ${reasons.map((rKey) => `<option value="${e(rKey)}"${cleanupReasonFilter === rKey ? ' selected' : ''}>${e(rKey)} (${cleanupItems.filter((x) => (x.changes || []).includes(rKey)).length})</option>`).join('')}
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:12px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn alt sm" id="pg_cln_sel_filtered">☑ Выбрать всех в фильтре (${filtered.length})</button>
+            <button type="button" class="btn alt sm" id="pg_cln_sel_none">☐ Снять выбор</button>
+          </div>
+          <span class="muted">Показано: <b>${visible.length}</b> из <b>${filtered.length}</b> · Выбрано всего: <b id="pg_cln_sel_count">${cleanupSelectedIds.size}</b></span>
+        </div>
+        <div style="max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:6px;padding-right:4px">
+          ${visible.length ? visible.map((it) => {
+            const checked = cleanupSelectedIds.has(it.id);
+            return `<label style="display:flex;gap:8px;align-items:flex-start;border:1px solid ${checked ? '#93c5fd' : '#e5e7eb'};background:${checked ? '#eff6ff' : '#fafafa'};border-radius:6px;padding:7px 9px;cursor:pointer;margin:0;font-size:12px;line-height:1.4">
+              <input type="checkbox" class="pg-cln-item" data-id="${e(it.id)}"${checked ? ' checked' : ''} style="width:auto;margin-top:3px;flex-shrink:0">
+              <div style="flex:1;min-width:0">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                  <b>${e(it.name)}</b>
+                  <span class="muted">${e(it.team)} · ${e(it.comp)}${it.pos ? ' · ' + e(it.pos) : ''}</span>
+                  ${(it.changes || []).map((ch: string) => `<span class="tag" style="font-size:11px;padding:1px 5px">${e(ch)}</span>`).join('')}
+                </div>
+                ${(it.diffs || []).map((d: any) => `<div style="margin-top:4px;font-size:11px;border-left:2px solid #cbd5e1;padding-left:6px">
+                  <div><b>${e(d.field)}</b> <span class="muted">(${e(d.beforeLen)} → ${e(d.afterLen)} симв.)</span></div>
+                  <div style="color:#991b1b;word-break:break-word">ДО: ${e(d.before || '—')}</div>
+                  <div style="color:#166534;word-break:break-word">ПОСЛЕ: ${e(d.after || '(очищено)')}</div>
+                </div>`).join('')}
+              </div>
+            </label>`;
+          }).join('') : '<div class="muted small" style="padding:12px;text-align:center">По текущему фильтру ничего не найдено.</div>'}
+        </div>
+        ${filtered.length > visible.length ? `<div style="margin-top:8px;text-align:center"><button type="button" class="btn alt sm" id="pg_cln_more">Показать ещё (${Math.min(100, filtered.length - visible.length)} из ${filtered.length - visible.length})</button></div>` : ''}
+      </div>`;
+
+      const searchEl = pgCleanupBrowserBox.querySelector('#pg_cln_search') as HTMLInputElement | null;
+      if (searchEl) {
+        searchEl.oninput = () => {
+          cleanupSearch = searchEl.value;
+          cleanupPageLimit = 50;
+          const caret = searchEl.selectionStart ?? cleanupSearch.length;
+          renderCleanupBrowser();
+          const nextSearch = pgCleanupBrowserBox.querySelector('#pg_cln_search') as HTMLInputElement | null;
+          if (nextSearch) {
+            nextSearch.focus();
+            try { nextSearch.setSelectionRange(caret, caret); } catch {}
+          }
+        };
+      }
+      const compEl = pgCleanupBrowserBox.querySelector('#pg_cln_comp') as HTMLSelectElement | null;
+      if (compEl) compEl.onchange = () => { cleanupCompFilter = compEl.value; cleanupPageLimit = 50; renderCleanupBrowser(); };
+      const reasonEl = pgCleanupBrowserBox.querySelector('#pg_cln_reason') as HTMLSelectElement | null;
+      if (reasonEl) reasonEl.onchange = () => { cleanupReasonFilter = reasonEl.value; cleanupPageLimit = 50; renderCleanupBrowser(); };
+      const selFilteredBtn = pgCleanupBrowserBox.querySelector('#pg_cln_sel_filtered') as HTMLButtonElement | null;
+      if (selFilteredBtn) selFilteredBtn.onclick = () => {
+        for (const it of getFilteredCleanupItems()) cleanupSelectedIds.add(it.id);
+        renderCleanupBrowser();
+      };
+      const selNoneBtn = pgCleanupBrowserBox.querySelector('#pg_cln_sel_none') as HTMLButtonElement | null;
+      if (selNoneBtn) selNoneBtn.onclick = () => {
+        cleanupSelectedIds.clear();
+        renderCleanupBrowser();
+      };
+      const moreBtn = pgCleanupBrowserBox.querySelector('#pg_cln_more') as HTMLButtonElement | null;
+      if (moreBtn) moreBtn.onclick = () => { cleanupPageLimit += 100; renderCleanupBrowser(); };
+      pgCleanupBrowserBox.querySelectorAll('.pg-cln-item').forEach((chk: any) => {
+        chk.onchange = () => {
+          const id = String(chk.getAttribute('data-id') || '');
+          if (!id) return;
+          if (chk.checked) cleanupSelectedIds.add(id);
+          else cleanupSelectedIds.delete(id);
+          const lbl = chk.closest('label');
+          if (lbl) {
+            lbl.style.borderColor = chk.checked ? '#93c5fd' : '#e5e7eb';
+            lbl.style.background = chk.checked ? '#eff6ff' : '#fafafa';
+          }
+          syncCleanupApplyLabel();
+        };
+      });
+      syncCleanupApplyLabel();
     };
 
     const runCleanupRequest = async (apply: boolean) => {
       const trimLong = Boolean(pgCleanupTrimChk?.checked);
+      const reasons = getSelectedCleanupReasons();
+      if (!reasons.length) {
+        __cliCtx.toast('Отметьте хотя бы один тип правок.', true);
+        return;
+      }
+      if (apply && cleanupSelectedIds.size === 0) {
+        __cliCtx.toast('Выберите хотя бы одного игрока в предпросмотре.', true);
+        return;
+      }
       if (pgCleanupDryBtn) pgCleanupDryBtn.disabled = true;
       if (pgCleanupApplyBtn) pgCleanupApplyBtn.disabled = true;
       if (pgCleanupConfirmYes) pgCleanupConfirmYes.disabled = true;
       if (pgCleanupConfirmBox) pgCleanupConfirmBox.hidden = true;
       try {
-        const r = await __cliCtx.act(() => __cliCtx.api('/admin/database/cleanup-player-templates', { apply, trimLong }));
+        const payload: any = { apply, trimLong, reasons, includeItems: !apply };
+        if (apply) payload.selectedIds = Array.from(cleanupSelectedIds);
+        const r = await __cliCtx.act(() => __cliCtx.api('/admin/database/cleanup-player-templates', payload));
         if (r) {
           renderCleanupResult(r);
-          if (r.applied) __cliCtx.toast(`Обновлено игроков: ${r.updateCount}` + (r.backupTable ? ` · бэкап: ${r.backupTable}` : ''));
-          else __cliCtx.toast(`DRY-RUN: найдено ${r.updateCount} из ${r.totalPlayers} игроков`);
+          if (r.applied) {
+            const doneIds = new Set<string>((r.appliedIds || []).map((x: any) => String(x)));
+            cleanupItems = cleanupItems.filter((it) => !doneIds.has(String(it.id)));
+            for (const id of doneIds) cleanupSelectedIds.delete(id);
+            renderCleanupBrowser();
+            __cliCtx.toast(`Обновлено игроков: ${r.updateCount}` + (r.backupTable ? ` · бэкап: ${r.backupTable}` : ''));
+          } else {
+            cleanupItems = Array.isArray(r.items) ? r.items : [];
+            cleanupSelectedIds.clear();
+            for (const it of cleanupItems) cleanupSelectedIds.add(it.id);
+            cleanupSearch = '';
+            cleanupCompFilter = 'all';
+            cleanupReasonFilter = 'all';
+            cleanupPageLimit = 50;
+            renderCleanupBrowser();
+            __cliCtx.toast(`Предпросмотр: найдено ${r.updateCount} из ${r.totalPlayers} игроков`);
+          }
         }
       } finally {
         if (pgCleanupDryBtn) pgCleanupDryBtn.disabled = false;
-        if (pgCleanupApplyBtn) pgCleanupApplyBtn.disabled = false;
         if (pgCleanupConfirmYes) pgCleanupConfirmYes.disabled = false;
+        syncCleanupApplyLabel();
       }
     };
 
     if (pgCleanupDryBtn) pgCleanupDryBtn.onclick = () => runCleanupRequest(false);
     if (pgCleanupApplyBtn) pgCleanupApplyBtn.onclick = () => {
+      if (cleanupSelectedIds.size === 0) {
+        __cliCtx.toast('Сначала загрузите предпросмотр и выберите игроков.', true);
+        return;
+      }
       if (pgCleanupConfirmBox) pgCleanupConfirmBox.hidden = false;
     };
     if (pgCleanupConfirmNo) pgCleanupConfirmNo.onclick = () => {
